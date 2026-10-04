@@ -1,4 +1,5 @@
 import FWCore.ParameterSet.Config as cms
 
-# Process modifier of the TICLv6 reconstruction in HGCAL.
+# This modifier runs TICLv6 (pyTICL preset v6): Cornetto linking, the opinions arbitrated globally, the track claim,
+# and the TICL candidates built from the arbitration.
 ticl_v6 = cms.Modifier()
