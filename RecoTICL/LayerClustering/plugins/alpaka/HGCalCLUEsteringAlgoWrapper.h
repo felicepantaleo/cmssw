@@ -28,7 +28,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     void setExtremes(std::pair<float, float> dim1, std::pair<float, float> dim2);
 
     // Clusters the rechits of each layer (one batch per layer, of batchItemSizes rechits): writes the layer cluster
-    // and the seed flag of each rechit, and the number of layer clusters
+    // and the seed flag of each rechit, and the number of layer clusters. The layer clusters are numbered in the order
+    // of their seeds in the rechits.
     void run(Queue& queue,
              uint32_t nRecHits,
              std::span<const uint32_t> batchItemSizes,

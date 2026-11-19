@@ -4,7 +4,7 @@ import sys
 import FWCore.ParameterSet.Config as cms
 
 # The layer clustering on the CPU (serial_sync backend) of known rechits of a silicon (EE) and a scintillator (BH)
-# component, converted to one legacy collection with the barrel ones.
+# component, with the layer clusters merged on the device and converted to one legacy collection with the barrel ones.
 # TestHGCalLayerClustersChecker checks every product against the rechits.
 process = cms.Process("TEST")
 process.load("Configuration.StandardSequences.Accelerators_cff")
@@ -63,6 +63,7 @@ if "badLayerSizes" in sys.argv:
 
 from RecoTICL.LayerClustering.hgCalCLUEsteringLayerClustersProducer_cfi import hgCalCLUEsteringLayerClustersProducer
 from RecoTICL.LayerClustering.hgCalSoALayerClustersProducer_cfi import hgCalSoALayerClustersProducer
+from RecoTICL.LayerClustering.hgCalSoAMergeLayerClustersProducer_cfi import hgCalSoAMergeLayerClustersProducer
 from RecoTICL.LayerClustering.hgCalMergedLayerClustersFromSoAProducer_cfi import hgCalMergedLayerClustersFromSoAProducer
 
 process.clusteringEE = hgCalCLUEsteringLayerClustersProducer.clone(
@@ -75,6 +76,8 @@ process.layerClustersEE = hgCalSoALayerClustersProducer.clone(
     hgcalRecHitsSoA = "recHitsEE", hgcalRecHitsLayerClustersSoA = "clusteringEE", detector = "EE")
 process.layerClustersBH = hgCalSoALayerClustersProducer.clone(
     hgcalRecHitsSoA = "recHitsBH", hgcalRecHitsLayerClustersSoA = "clusteringBH", detector = "BH")
+process.mergedLayerClustersSoA = hgCalSoAMergeLayerClustersProducer.clone(
+    hgcalLayerClustersSoA = ["layerClustersEE", "layerClustersBH"])
 process.barrelLayerClusters = cms.EDProducer("TestLegacyLayerClustersSource")
 process.mergedLayerClusters = hgCalMergedLayerClustersFromSoAProducer.clone(
     layerClustersSoA = ["layerClustersEE", "layerClustersBH"],
@@ -91,10 +94,11 @@ process.check = cms.EDAnalyzer("TestHGCalLayerClustersChecker",
         cms.PSet(recHits = cms.InputTag("recHitsBH"), clustering = cms.InputTag("clusteringBH"),
                  layerClusters = cms.InputTag("layerClustersBH"), algoId = cms.int32(8),
                  isScintillator = cms.bool(True), expectedNumberOfClusters = cms.vint32(0, 1, 2, 2))),
+    mergedLayerClustersSoA = cms.InputTag("mergedLayerClustersSoA"),
     mergedLayerClusters = cms.InputTag("mergedLayerClusters"),
     extraLayerClusters = cms.InputTag("barrelLayerClusters"))
 
 process.task = cms.Task(process.recHitsEE, process.recHitsBH, process.clusteringEE, process.clusteringBH,
-                        process.layerClustersEE, process.layerClustersBH,
+                        process.layerClustersEE, process.layerClustersBH, process.mergedLayerClustersSoA,
                         process.barrelLayerClusters, process.mergedLayerClusters)
 process.path = cms.Path(process.check, process.task)

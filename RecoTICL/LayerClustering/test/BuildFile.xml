@@ -17,5 +17,5 @@
   <flags EDM_PLUGIN="1"/>
 </library>
 
-<!-- the layer clustering and the legacy conversion of known rechits, on the CPU -->
+<!-- the layer clustering, the device merge and the legacy conversion of known rechits, on the CPU -->
 <test name="testHGCalLayerClusters" command="testHGCalLayerClusters.sh"/>

@@ -153,13 +153,14 @@ namespace edmtest {
     const edm::EDPutTokenT<edm::ValueMap<std::pair<float, float>>> timeToken_;
   };
 
-  // Checks the layer clusters of the HGCAL components against their rechits and clustering: one seed per layer
-  // cluster, their energy, number of cells, seed, algorithm, layer, position and time. Then checks the legacy merged
-  // layer clusters against the ones of the components.
+  // Checks the layer clusters of the HGCAL components against their rechits and clustering: the numbering of the layer
+  // clusters by their seeds, their energy, number of cells, seed, algorithm, layer, position and time. Then checks the
+  // layer clusters merged on the device and the legacy merged layer clusters against the ones of the components.
   class TestHGCalLayerClustersChecker : public edm::global::EDAnalyzer<> {
   public:
     explicit TestHGCalLayerClustersChecker(edm::ParameterSet const& config)
-        : mergedToken_(consumes(config.getParameter<edm::InputTag>("mergedLayerClusters"))),
+        : mergedSoAToken_(consumes(config.getParameter<edm::InputTag>("mergedLayerClustersSoA"))),
+          mergedToken_(consumes(config.getParameter<edm::InputTag>("mergedLayerClusters"))),
           maskToken_(consumes(edm::InputTag(config.getParameter<edm::InputTag>("mergedLayerClusters").label(),
                                             "InitialLayerClustersMask"))),
           timeToken_(consumes(
@@ -193,6 +194,7 @@ namespace edmtest {
         componentHits.push_back(hits);
         componentRecHits.push_back(recHits);
       }
+      checkMergedSoA(componentClusters, event.get(mergedSoAToken_).const_view());
       checkMergedLegacy(componentClusters,
                         componentHits,
                         componentRecHits,
@@ -214,6 +216,7 @@ namespace edmtest {
           ->setComment("per event, from the first one; a negative number is not checked");
       edm::ParameterSetDescription desc;
       desc.addVPSet("components", component, {});
+      desc.add<edm::InputTag>("mergedLayerClustersSoA");
       desc.add<edm::InputTag>("mergedLayerClusters");
       desc.add<edm::InputTag>("extraLayerClusters");
       descriptions.addDefault(desc);
@@ -239,7 +242,7 @@ namespace edmtest {
       return std::abs(a - b) <= tolerance * std::max({1.f, std::abs(a), std::abs(b)});
     }
 
-    // The rechits of each layer cluster, in rechit order, after the check of one seed per layer cluster
+    // The rechits of each layer cluster, in rechit order, after the checks of the numbering of the layer clusters
     static std::vector<std::vector<int32_t>> checkClustering(unsigned int eventNumber,
                                                              const Component& component,
                                                              HGCalSoARecHitsHostCollection::ConstView recHits,
@@ -254,19 +257,20 @@ namespace edmtest {
                     " layer clusters instead of " + std::to_string(expected));
       }
       std::vector<std::vector<int32_t>> hits(nClusters);
-      std::vector<int32_t> seeds(nClusters, 0);
+      int32_t nSeeds = 0;
       for (int32_t i = 0; i < nRecHits; ++i) {
         const int32_t c = clustering[i].clusterIndex();
         require(c >= -1 and c < nClusters, "layer cluster index out of range");
         if (clustering[i].isSeed()) {
-          require(c >= 0, "a seed without a layer cluster");
-          ++seeds[c];
+          // the layer clusters are numbered in the order of their seeds in the rechits
+          require(c == nSeeds, "the layer clusters are not numbered in the order of their seeds");
+          ++nSeeds;
         }
         if (c >= 0) {
           hits[c].push_back(i);
         }
       }
-      require(std::all_of(seeds.begin(), seeds.end(), [](int32_t n) { return n == 1; }), "one seed per layer cluster");
+      require(nSeeds == nClusters, "one seed per layer cluster");
       return hits;
     }
 
@@ -341,6 +345,37 @@ namespace edmtest {
       }
     }
 
+    // The rows of the merged SoA are the rows of the components, one component after the other
+    static void checkMergedSoA(const std::vector<reco::CaloClusterHostCollection::ConstView>& components,
+                               reco::CaloClusterHostCollection::ConstView merged) {
+      int32_t row = 0;
+      for (const auto& clusters : components) {
+        for (int32_t c = 0; c < clusters.position().metadata().size(); ++c, ++row) {
+          require(row < merged.position().metadata().size(), "merged SoA: too few rows");
+          const std::string which = "merged SoA row " + std::to_string(row) + ": ";
+          require(merged.position()[row].x() == clusters.position()[c].x() and
+                      merged.position()[row].y() == clusters.position()[c].y() and
+                      merged.position()[row].z() == clusters.position()[c].z() and
+                      merged.position()[row].layer() == clusters.position()[c].layer() and
+                      merged.position()[row].cells() == clusters.position()[c].cells(),
+                  which + "position");
+          require(merged.energy()[row].energy() == clusters.energy()[c].energy() and
+                      merged.energy()[row].correctedEnergy() == clusters.energy()[c].correctedEnergy() and
+                      merged.energy()[row].correctedEnergyUncertainty() ==
+                          clusters.energy()[c].correctedEnergyUncertainty(),
+                  which + "energy");
+          require(merged.indexes()[row].algoID() == clusters.indexes()[c].algoID() and
+                      merged.indexes()[row].seedID() == clusters.indexes()[c].seedID() and
+                      merged.indexes()[row].flags() == clusters.indexes()[c].flags(),
+                  which + "indexes");
+          require(merged.timing()[row].time() == clusters.timing()[c].time() and
+                      merged.timing()[row].timeError() == clusters.timing()[c].timeError(),
+                  which + "timing");
+        }
+      }
+      require(row == merged.position().metadata().size(), "merged SoA: too many rows");
+    }
+
     // The legacy merged layer clusters are the ones of the components, then the extra ones, with their hits and times
     static void checkMergedLegacy(const std::vector<reco::CaloClusterHostCollection::ConstView>& components,
                                   const std::vector<std::vector<std::vector<int32_t>>>& componentHits,
@@ -388,6 +423,7 @@ namespace edmtest {
     }
 
     std::vector<Component> components_;
+    const edm::EDGetTokenT<reco::CaloClusterHostCollection> mergedSoAToken_;
     const edm::EDGetTokenT<std::vector<reco::BasicCluster>> mergedToken_;
     const edm::EDGetTokenT<std::vector<float>> maskToken_;
     const edm::EDGetTokenT<edm::ValueMap<std::pair<float, float>>> timeToken_;
