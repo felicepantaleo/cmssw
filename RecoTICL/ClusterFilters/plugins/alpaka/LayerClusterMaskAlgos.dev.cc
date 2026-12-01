@@ -78,7 +78,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE::ticl {
           }
           const int cells = layerClusters.position()[i].cells();
           const bool rejected = !algoAccepted || cells > filter.maxSize ||
-                                (cells < filter.minSize && isSilicon(layerClusters.indexes()[i].seedID().rawId()));
+                                (cells < filter.minSize && isSilicon(layerClusters.indexes()[i].seedID()));
           output[i].mask() = rejected ? 0.f : input[i].mask();
         }
       }

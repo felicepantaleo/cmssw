@@ -109,7 +109,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           *extents = emptyExtents();
         }
         for (auto i : uniform_elements(acc, layerClusters.position().metadata().size())) {
-          const bool isScintillator = layerClusters.indexes()[i].seedID().det() == DetId::HGCalHSc;
+          const bool isScintillator = DetId(layerClusters.indexes()[i].seedID()).det() == DetId::HGCalHSc;
           isPoint[i] = isScintillator or layerClusters.position()[i].cells() >= static_cast<int>(minSiliconCells);
           layerClustersClustering[i].tracksterIndex() = kInvalidTrackster;
         }
