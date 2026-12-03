@@ -67,11 +67,15 @@ EXPECTED_FROM_DEFAULT = {
                                      "cutTk", "interpretationDescPSet.energy_margin_n_sigma",
                                      "jetInterpretationDescPSet.min_jet_energy_over_p",
                                      "arbitrationMaxFeatureRawEnergy", "arbitrationMaxFeatureTrackP",
-                                     "arbitrationMaxFeatureLayerClusters"),
-    # The photon candidate type from the e/gamma supercluster score, the claim trackster energy of the charged hadrons
-    # and the hadronic trackster calibration.
+                                     "arbitrationMaxFeatureLayerClusters",
+                                     # The expected raw deposit of a charged hadron.
+                                     "expectedDepositResponse", "expectedDepositLogSlope"),
+    # The photon candidate type from the e/gamma supercluster score, the claim trackster energy of the charged hadrons,
+    # the hadronic trackster calibration, the expected raw deposit and the Jet+Track residual.
     "ticlCandidate": ("photonMinScore", "photonScoreMinPt", "eGammaScore", "eGammaTracksters",
-                      "useClaimTracksterEnergy", "hadronicTracksterCalibration"),
+                      "useClaimTracksterEnergy", "hadronicTracksterCalibration",
+                      "candidateTracksters.expectedDepositResponse", "candidateTracksters.expectedDepositLogSlope",
+                      "jetResidualFromRawDeposit"),
     # The tuned CLUEstering parameters.
     "ticlCLUEstering": ("deltac", "rhoc", "outlierDistance", "seedingDistance", "layerScale", "rhocEtaExponent",
                         "rhocPivotRadius"),

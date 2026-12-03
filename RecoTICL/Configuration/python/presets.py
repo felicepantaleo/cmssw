@@ -362,6 +362,11 @@ def supercluster_dnn_heterogeneous_defaults(pid_threshold=None, emission_pid_thr
     return dict(producer=producer, linkingPSet=pset)
 
 
+# Expected raw HGCAL deposit (response + logSlope ln p) p of a charged hadron of momentum p, fitted to the raw energy
+# within dR 0.4 of single charged pions without pileup. The interpretation and the arbitration read the same values.
+JET_PLUS_TRACK_DEPOSIT = dict(expectedDepositResponse=0.2041, expectedDepositLogSlope=0.0915)
+
+
 def v6(name="v6", target="offline", heterogeneous=False):
     """Return a :class:`TICLConfig` for TICLv6, the configuration of the ``ticl_v6`` process modifier: Cornetto
     linking, the interpretation stage (hypotheses, global arbitration, track claim) and the candidates from its maps.
@@ -426,6 +431,12 @@ def v6(name="v6", target="offline", heterogeneous=False):
         cfg.candidate_spec.update(photonMinScore=cms.float(0.35), photonScoreMinPt=cms.float(10.0),
                                   eGammaScore=cms.InputTag("ticlEGammaSuperClusters", "tracksterScore"),
                                   eGammaTracksters=cms.InputTag("ticlEGammaTracksters"))
+        # Jet+Track balance: a trackster with a jet member gives a neutral residual of its raw energy minus the
+        # expected raw deposits of its tracks, and its charged candidates keep the track kinematics.
+        cfg.interpretations_spec.update({k: cms.float(v) for k, v in JET_PLUS_TRACK_DEPOSIT.items()})
+        cfg.candidate_spec.update(jetResidualFromRawDeposit=cms.bool(True),
+                                  candidateTracksters=dict(**{k: cms.double(v)
+                                                              for k, v in JET_PLUS_TRACK_DEPOSIT.items()}))
     if cfg.target.timing_label is None:
         cfg.include_mtd = False  # a target without MTD timing has no mtdSoA stage
     return cfg
