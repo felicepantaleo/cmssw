@@ -152,6 +152,22 @@ TEST_CASE("neutralResidualEnergy: at least max(floor, fraction x energy)", "[Can
   CHECK(ticl::neutralResidualEnergy({50.f, 44.f}, 2.f, 0.1f).has_value());
 }
 
+TEST_CASE("rawDepositBalance: raw energy against the expected raw deposits of the tracks", "[CandidateArbitration]") {
+  const ticl::ExpectedDeposit deposit{0.2f, 0.1f, 0.f, 1.f};
+  const std::vector<ticl::ChargedOnTrackster> tracks{charged(0, 10.f, 1.f), charged(1, 100.f, 1.f)};
+  auto ts = trackster(50.f, true);
+  ts.setRawEnergy(80.f);
+  const auto balance = ticl::rawDepositBalance(ts, tracks, deposit);
+  CHECK(balance.rawScale);
+  CHECK_THAT(balance.energy, WithinRel(80.f, 1e-6f));
+  float given = 0.f;
+  for (auto const &c : tracks)
+    given += (0.2f + 0.1f * std::log(c.energy)) * c.energy;
+  CHECK_THAT(balance.given, WithinRel(given, 1e-5f));
+  // A raw-scale residual has a floor and no fraction test.
+  CHECK_THAT(ticl::neutralResidualEnergy(balance, 1.f, 0.f).value(), WithinAbs(80.f - given, 1e-3f));
+}
+
 TEST_CASE("neutralEnergyScale: the share below shareMinPt, and no candidate below minEnergy",
           "[CandidateArbitration]") {
   CHECK(ticl::neutralEnergyScale(30.f, 12.f, 0.5f, 10.f, 1.f).value() == 1.f);

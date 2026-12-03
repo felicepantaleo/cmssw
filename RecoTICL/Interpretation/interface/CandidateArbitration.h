@@ -10,6 +10,7 @@
 #include "DataFormats/HGCalReco/interface/TICLCandidate.h"
 #include "DataFormats/HGCalReco/interface/Trackster.h"
 #include "DataFormats/TrackReco/interface/Track.h"
+#include "RecoTICL/Interpretation/interface/ExpectedDeposit.h"
 
 namespace ticl {
 
@@ -70,11 +71,18 @@ namespace ticl {
                                       float nSigma,
                                       float minEnergy);
 
-  // The total energy of a trackster that holds charged candidates and the energy that they take from it.
+  // The total energy of a trackster that holds charged candidates and the energy that they take from it. With rawScale,
+  // the energy is the raw energy and the given energy is the sum of the expected raw deposits of the tracks.
   struct TracksterEnergyBalance {
     float energy = 0.f;
     float given = 0.f;
+    bool rawScale = false;
   };
+
+  // Jet+Track balance of a trackster: its raw energy against the expected raw deposits of its charged hadrons.
+  TracksterEnergyBalance rawDepositBalance(const Trackster &ts,
+                                           std::span<const ChargedOnTrackster> charged,
+                                           const ExpectedDeposit &deposit);
 
   // Total energy of a trackster that charged hadrons share: the regressed energy plus the claim energies. The
   // calibrated energy of sharedTracksterEnergy estimates the charged part only.

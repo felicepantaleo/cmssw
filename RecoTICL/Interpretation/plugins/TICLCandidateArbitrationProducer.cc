@@ -114,6 +114,10 @@ private:
   // by the trackster species when the interpretation stage gives them.
   const float residualEnergyFloor_;
   const float residualEnergyFraction_;
+  // With jetResidualFromRawDeposit_, a trackster with a jet member has the Jet+Track balance (rawDepositBalance with
+  // claimDeposit_): its charged candidates keep the track kinematics, and its residual has the floor jetResidualFloor_.
+  const bool jetResidualFromRawDeposit_;
+  const float jetResidualFloor_;
   const edm::EDGetTokenT<std::vector<int>> tracksterSpecies_token_;
   const edm::EDGetTokenT<std::vector<float>> tracksterSpeciesProbabilities_token_;
   // Type probabilities of the candidates (TICLCandidate::typeProbabilities): per track (electron, muon, charged
@@ -276,6 +280,8 @@ TICLCandidateArbitrationProducer::TICLCandidateArbitrationProducer(const edm::Pa
       delta_tk_gsf_(ps.getParameter<float>("delta_tk_gsf")),
       residualEnergyFloor_(ps.getParameter<float>("residualEnergyFloor")),
       residualEnergyFraction_(ps.getParameter<float>("residualEnergyFraction")),
+      jetResidualFromRawDeposit_(ps.getParameter<bool>("jetResidualFromRawDeposit")),
+      jetResidualFloor_(ps.getParameter<float>("jetResidualFloor")),
       tracksterSpecies_token_(consumes<std::vector<int>>(interpretationTag(ps, "tracksterSpecies"))),
       tracksterSpeciesProbabilities_token_(
           consumes<std::vector<float>>(interpretationTag(ps, "tracksterSpeciesProbabilities"))),
@@ -412,6 +418,10 @@ void TICLCandidateArbitrationProducer::combineChargedHadrons(
     std::vector<TICLCandidate> &candidates) const {
   const auto calibrated = calibratedTracksterEnergies(tracksters, chargedOnTrackster);
   for (auto const &[tsIdx, charged] : chargedOnTrackster) {
+    if (jetResidualFromRawDeposit_ && std::ranges::any_of(charged, &ChargedOnTrackster::jetMember)) {
+      balance[tsIdx] = rawDepositBalance(tracksters[tsIdx], charged, claimDeposit_);
+      continue;
+    }
     const auto cal = calibrated.find(tsIdx);
     const auto trackster =
         sharedTracksterEnergy(tracksters[tsIdx],
@@ -781,7 +791,8 @@ void TICLCandidateArbitrationProducer::appendNeutralResiduals(const edm::Handle<
                                                               const std::vector<float> &tracksterSpeciesProbabilities,
                                                               std::vector<TICLCandidate> &candidates) const {
   for (auto const &[tsIdx, b] : balance) {
-    const auto residual = neutralResidualEnergy(b, residualEnergyFloor_, residualEnergyFraction_);
+    const auto residual = b.rawScale ? neutralResidualEnergy(b, jetResidualFloor_, 0.f)
+                                     : neutralResidualEnergy(b, residualEnergyFloor_, residualEnergyFraction_);
     if (!residual)
       continue;
     edm::Ptr<Trackster> tracksterPtr(tracksters_h, tsIdx);
@@ -914,6 +925,12 @@ void TICLCandidateArbitrationProducer::fillDescriptions(edm::ConfigurationDescri
   desc.add<float>("residualEnergyFloor", 2.0f)->setComment("Min energy [GeV] of a neutral residual.");
   desc.add<float>("residualEnergyFraction", 0.1f)
       ->setComment("Min energy of a neutral residual as a fraction of the total energy of its trackster.");
+  desc.add<bool>("jetResidualFromRawDeposit", false)
+      ->setComment(
+          "A trackster with a jet member gives a neutral residual of its raw energy minus the expected raw deposits "
+          "(candidateTracksters) of its tracks, and its charged candidates keep the track kinematics.");
+  desc.add<float>("jetResidualFloor", 1.f)
+      ->setComment("Min energy [GeV] of a jetResidualFromRawDeposit residual, with no fraction test.");
   desc.add<float>("trackMomentumErrorScale", 2.0f)->setComment("Scale of the track momentum error.");
   desc.add<float>("hadronicTrackMomentumErrorScale", 1.0f)
       ->setComment("Scale of the track momentum error of the charged hadrons that share a trackster.");
