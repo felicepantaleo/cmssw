@@ -453,6 +453,19 @@ def _build_candidate(overrides, target):
     return base.clone(**ov)
 
 
+def _build_regional(overrides, target):
+    """The candidates with the regional Jet+Track balance of the candidate stage. A target without vertices gets an
+    empty vertices tag: the module copies the candidates."""
+    base = _cfi_default("TICLCandidateRegionalBalanceProducer")
+    ov = dict(candidates=cms.InputTag(target.candidate_label),
+              interpretations=cms.InputTag(target.interpretations_label),
+              vertices=cms.InputTag(target.vertices_label or ""))
+    if target.lc_tag() is not None:  # HLT-style: remap shared inputs
+        ov["layerClusters"] = target.lc_tag()
+    ov.update(overrides or {})
+    return base.clone(**ov)
+
+
 def _build_mtd():
     return _cfi_default("MTDSoAProducer").clone()
 
@@ -672,7 +685,11 @@ def assemble(cfg):
         m[target.interpretations_label] = _build_interpretations(
             cfg.interpretations_spec, target.links_label, sc_label, claim_labels, target)
         m[target.candidate_label] = _build_candidate(cfg.candidate_spec, target)
-        mkgroup(target.gname("candidate"), target.interpretations_label, target.candidate_label)
+        candidate_children = [target.interpretations_label, target.candidate_label]
+        if cfg.regional_spec is not None:
+            m[target.regional_label] = _build_regional(cfg.regional_spec, target)
+            candidate_children.append(target.regional_label)
+        mkgroup(target.gname("candidate"), *candidate_children)
     elif cfg.include_candidate:
         m[target.candidate_label] = _build_single_stage_candidate(cfg.candidate_spec, target.links_label, target)
         mkgroup(target.gname("candidate"), target.candidate_label)

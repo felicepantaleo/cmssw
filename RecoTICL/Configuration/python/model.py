@@ -105,6 +105,7 @@ class TICLConfig:
         self.candidate_spec: Optional[Dict] = None
         self.interpretations_spec: Optional[Dict] = None
         self.pf_spec: Optional[Dict] = None
+        self.regional_spec: Optional[Dict] = None
         self.include_layer_tile = True
         self.include_mtd = True
         self.include_candidate = False
@@ -259,6 +260,13 @@ class TICLConfig:
     def candidate(self, **overrides):
         self.include_candidate = True
         self.candidate_spec = overrides
+        self._current = None
+        return self
+
+    def regional_balance(self, **overrides):
+        """An extra candidate collection with the regional Jet+Track balance of the candidates
+        (``TICLCandidateRegionalBalanceProducer``), in the candidate stage. The particle flow keeps the candidates."""
+        self.regional_spec = overrides
         self._current = None
         return self
 

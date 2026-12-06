@@ -249,6 +249,9 @@ ticl_v6.toReplaceWith(ticlTracksterLinks, _ticlV6Modules["ticlTracksterLinks"])
 ticl_v6.toReplaceWith(ticlTracksterLinksSuperclusteringDNN, _ticlV6Modules["ticlTracksterLinksSuperclusteringDNN"])
 ticl_v6.toReplaceWith(ticlCandidate, _ticlV6Modules["ticlCandidate"])
 ticl_v6.toModify(ticlCandidateTask, lambda t: t.add(ticlTracksterInterpretations))
+# TICLv6: the candidates with the regional Jet+Track balance, an extra collection of the event content.
+ticlCandidateRegional = _ticlV6Modules["ticlCandidateRegional"]
+ticl_v6.toModify(ticlCandidateTask, lambda t: t.add(ticlCandidateRegional))
 # TICLv6 candidates carry the muon kinematics; pfTICL copies their muon decisions.
 ticl_v6.toReplaceWith(pfTICL, _ticlV6Modules["pfTICL"])
 # TICLv6: the HGCAL e/gamma superclusters are the final tracksters that the interpretation types as electrons or EM

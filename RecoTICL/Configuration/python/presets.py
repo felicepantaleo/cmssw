@@ -437,6 +437,9 @@ def v6(name="v6", target="offline", heterogeneous=False):
         cfg.candidate_spec.update(jetResidualFromRawDeposit=cms.bool(True),
                                   candidateTracksters=dict(**{k: cms.double(v)
                                                               for k, v in JET_PLUS_TRACK_DEPOSIT.items()}))
+        # An extra collection, ticlCandidateRegional: the candidates with the regional Jet+Track balance of the final
+        # tracksters with at least 20 GeV of jet-member tracks from the first vertex. pfTICL reads ticlCandidate.
+        cfg.regional_balance(**{k: cms.double(v) for k, v in JET_PLUS_TRACK_DEPOSIT.items()})
     if cfg.target.timing_label is None:
         cfg.include_mtd = False  # a target without MTD timing has no mtdSoA stage
     return cfg

@@ -30,6 +30,7 @@ _PERSIST = {
     "links": RECO,          # ticlTracksterLinks (hadronic linking)
     "supercluster": RECO,   # ticlTracksterLinksSuperclustering* (EGamma)
     "candidate": RECO,      # ticlCandidate
+    "regional": RECO,       # ticlCandidateRegional
     "pf": RECO,             # pfTICL
 }
 
@@ -69,6 +70,8 @@ def persisted_labels(cfg, tier=RECO):
         if cfg.interpretations_spec is not None:
             take("candidate", target.interpretations_label)
         take("candidate", target.candidate_label)
+        if cfg.regional_spec is not None:
+            take("regional", target.regional_label)
     if cfg.include_pf:
         take("pf", target.pf_label)
     return out

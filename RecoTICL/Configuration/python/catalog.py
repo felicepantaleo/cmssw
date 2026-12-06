@@ -234,6 +234,23 @@ _SPECS = [
         external_inputs=("tracks", "gsf_tracks", "timingSoA", "muonSrc", "eGammaScore", "eGammaTracksters"),
     ),
     ModuleSpec(
+        key="TICLCandidateRegionalBalanceProducer",
+        cfi_module="RecoTICL.Interpretation.ticlCandidateRegionalBalanceProducer_cfi",
+        cfi_symbol="ticlCandidateRegionalBalanceProducer",
+        # The candidates with the regional Jet+Track balance, and the muon decisions of the output candidates.
+        produces=(
+            Product(T_CANDIDATES),
+            Product(T_MUONREFS, "fixed:muons"),
+            Product(T_INTS, "fixed:muonTrackType"),
+        ),
+        consumes=(
+            Consumed("candidates", T_CANDIDATES),
+            Consumed("interpretations", T_TRACKSTERS),
+            Consumed("layerClusters", T_CALOCLUSTERS),
+        ),
+        external_inputs=("vertices",),
+    ),
+    ModuleSpec(
         key="MTDSoAProducer",
         cfi_module="RecoTICL.Interpretation.mtdSoAProducer_cfi",
         cfi_symbol="mtdSoAProducer",

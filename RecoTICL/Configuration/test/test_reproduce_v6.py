@@ -47,9 +47,11 @@ EXPECTED_DELTA = {
     },
 }
 
-# The interpretation stage and the CLUEstering iteration exist only in v6, the CLUE3DHigh iteration only in v5.
+# The interpretation stage, the regional candidates and the CLUEstering iteration exist only in v6, the CLUE3DHigh
+# iteration only in v5.
 EXPECTED_ADDED = {
     "ticlTracksterInterpretations": "TICLInterpretationProducer",
+    "ticlCandidateRegional": "TICLCandidateRegionalBalanceProducer",
     "ticlCLUEstering": "HGCalCLUEsteringTrackstersProducer@alpaka",
     "ticlSoATracksters": "HGCalSoATrackstersProducer@alpaka",
     "ticlTrackstersCLUEstering": "HGCalTrackstersFromSoAProducer",
@@ -76,6 +78,7 @@ EXPECTED_FROM_DEFAULT = {
                       "useClaimTracksterEnergy", "hadronicTracksterCalibration",
                       "candidateTracksters.expectedDepositResponse", "candidateTracksters.expectedDepositLogSlope",
                       "jetResidualFromRawDeposit"),
+    "ticlCandidateRegional": (),
     # The tuned CLUEstering parameters.
     "ticlCLUEstering": ("deltac", "rhoc", "outlierDistance", "seedingDistance", "layerScale", "rhocEtaExponent",
                         "rhocPivotRadius"),
@@ -90,6 +93,8 @@ CFI = {
                                    "ticlInterpretationProducer"),
     "TICLCandidateArbitrationProducer": ("RecoTICL.Interpretation.ticlCandidateArbitrationProducer_cfi",
                                          "ticlCandidateArbitrationProducer"),
+    "TICLCandidateRegionalBalanceProducer": ("RecoTICL.Interpretation.ticlCandidateRegionalBalanceProducer_cfi",
+                                             "ticlCandidateRegionalBalanceProducer"),
     "HGCalCLUEsteringTrackstersProducer@alpaka": ("RecoTICL.PatternRecognition.hgCalCLUEsteringTrackstersProducer_cfi",
                                                   "hgCalCLUEsteringTrackstersProducer"),
     "HGCalSoATrackstersProducer@alpaka": ("RecoTICL.PatternRecognition.hgCalSoATrackstersProducer_cfi",
