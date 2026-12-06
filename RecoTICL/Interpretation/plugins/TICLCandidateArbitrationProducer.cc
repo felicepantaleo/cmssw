@@ -419,7 +419,8 @@ void TICLCandidateArbitrationProducer::combineChargedHadrons(
   const auto calibrated = calibratedTracksterEnergies(tracksters, chargedOnTrackster);
   for (auto const &[tsIdx, charged] : chargedOnTrackster) {
     if (jetResidualFromRawDeposit_ && std::ranges::any_of(charged, &ChargedOnTrackster::jetMember)) {
-      balance[tsIdx] = rawDepositBalance(tracksters[tsIdx], charged, claimDeposit_);
+      auto &b = balance[tsIdx];
+      b = rawDepositBalance(tracksters[tsIdx], charged, claimDeposit_, b.given);
       continue;
     }
     const auto cal = calibrated.find(tsIdx);

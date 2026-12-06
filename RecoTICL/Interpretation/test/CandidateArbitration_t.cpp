@@ -157,7 +157,7 @@ TEST_CASE("rawDepositBalance: raw energy against the expected raw deposits of th
   const std::vector<ticl::ChargedOnTrackster> tracks{charged(0, 10.f, 1.f), charged(1, 100.f, 1.f)};
   auto ts = trackster(50.f, true);
   ts.setRawEnergy(80.f);
-  const auto balance = ticl::rawDepositBalance(ts, tracks, deposit);
+  const auto balance = ticl::rawDepositBalance(ts, tracks, deposit, 0.f);
   CHECK(balance.rawScale);
   CHECK_THAT(balance.energy, WithinRel(80.f, 1e-6f));
   float given = 0.f;
@@ -166,6 +166,20 @@ TEST_CASE("rawDepositBalance: raw energy against the expected raw deposits of th
   CHECK_THAT(balance.given, WithinRel(given, 1e-5f));
   // A raw-scale residual has a floor and no fraction test.
   CHECK_THAT(ticl::neutralResidualEnergy(balance, 1.f, 0.f).value(), WithinAbs(80.f - given, 1e-3f));
+}
+
+TEST_CASE("rawDepositBalance: the energy already given on the trackster stays given", "[CandidateArbitration]") {
+  const ticl::ExpectedDeposit deposit{0.2f, 0.1f, 0.f, 1.f};
+  const std::vector<ticl::ChargedOnTrackster> tracks{charged(0, 10.f, 1.f)};
+  auto ts = trackster(50.f, true);
+  ts.setRawEnergy(80.f);
+  const float earlier = 15.f;
+  const auto balance = ticl::rawDepositBalance(ts, tracks, deposit, earlier);
+  CHECK(balance.rawScale);
+  CHECK_THAT(balance.energy, WithinRel(80.f, 1e-6f));
+  const float e = tracks[0].energy;
+  CHECK_THAT(balance.given, WithinRel(earlier + (0.2f + 0.1f * std::log(e)) * e, 1e-5f));
+  CHECK_THAT(ticl::neutralResidualEnergy(balance, 1.f, 0.f).value(), WithinAbs(80.f - balance.given, 1e-3f));
 }
 
 TEST_CASE("neutralEnergyScale: the share below shareMinPt, and no candidate below minEnergy",

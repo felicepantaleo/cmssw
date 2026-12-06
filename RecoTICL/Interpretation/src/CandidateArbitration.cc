@@ -75,8 +75,9 @@ namespace ticl {
 
   TracksterEnergyBalance rawDepositBalance(const Trackster &ts,
                                            std::span<const ChargedOnTrackster> charged,
-                                           const ExpectedDeposit &deposit) {
-    TracksterEnergyBalance balance{ts.raw_energy(), 0.f, true};
+                                           const ExpectedDeposit &deposit,
+                                           float given) {
+    TracksterEnergyBalance balance{ts.raw_energy(), given, true};
     for (auto const &c : charged)
       balance.given += deposit(c.energy);
     return balance;

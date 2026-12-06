@@ -79,10 +79,12 @@ namespace ticl {
     bool rawScale = false;
   };
 
-  // Jet+Track balance of a trackster: its raw energy against the expected raw deposits of its charged hadrons.
+  // Jet+Track balance of a trackster: its raw energy against the energy already given plus the expected raw deposits
+  // of its charged hadrons.
   TracksterEnergyBalance rawDepositBalance(const Trackster &ts,
                                            std::span<const ChargedOnTrackster> charged,
-                                           const ExpectedDeposit &deposit);
+                                           const ExpectedDeposit &deposit,
+                                           float given);
 
   // Total energy of a trackster that charged hadrons share: the regressed energy plus the claim energies. The
   // calibrated energy of sharedTracksterEnergy estimates the charged part only.
