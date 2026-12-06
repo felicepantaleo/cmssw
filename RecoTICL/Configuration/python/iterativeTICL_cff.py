@@ -279,7 +279,9 @@ from RecoTICL.ParticleFlow.ticlElectronSuperClustersProducer_cfi import ticlElec
 from RecoTICL.ParticleFlow.ticlElectronSeedsProducer_cfi import ticlElectronSeedsProducer as _ticlElectronSeedsProducer
 from RecoEgamma.EgammaElectronProducers.ecalDrivenElectronSeeds_cff import ecalDrivenElectronSeeds as _ecalDrivenElectronSeeds
 from RecoParticleFlow.PFTracking.mergedElectronSeeds_cfi import electronMergedSeeds as _electronMergedSeeds
-ticlElectronSuperClusters = _ticlElectronSuperClustersProducer.clone()
+# A supercluster with no electron track and no electron hypothesis also gets a seed from each track of pT >= 3 GeV in a
+# strip around it.
+ticlElectronSuperClusters = _ticlElectronSuperClustersProducer.clone(photonTrackSeeds=True, photonTrackMinPt=3.0)
 ticlElectronSeeds = _ticlElectronSeedsProducer.clone()
 ticl_v6.toModify(ticlPFTask, lambda t: t.add(ticlEGammaTracksters, ticlEGammaSuperClusters, ticlElectronSuperClusters,
                                               ticlElectronSeeds))
