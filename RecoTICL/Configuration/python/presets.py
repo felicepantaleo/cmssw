@@ -367,14 +367,21 @@ def supercluster_dnn_heterogeneous_defaults(pid_threshold=None, emission_pid_thr
 JET_PLUS_TRACK_DEPOSIT = dict(expectedDepositResponse=0.2041, expectedDepositLogSlope=0.0915)
 
 
-def v6(name="v6", target="offline", heterogeneous=False):
+# The jet regions: CLUE in (eta, phi) on the linked tracksters, density radius 0.05, seed density 2 GeV,
+# nearest-higher and outlier distance 0.10.
+JET_REGIONS = dict(coordinates=cms.string("etaPhi"), criticalDistance=cms.double(0.05),
+                   criticalDensity=cms.double(2.0), maxDistance=cms.double(0.10))
+
+
+def v6(name="v6", target="offline", heterogeneous=False, jet_regions=False):
     """Return a :class:`TICLConfig` for TICLv6, the configuration of the ``ticl_v6`` process modifier: Cornetto
     linking, the interpretation stage (hypotheses, global arbitration, track claim) and the candidates from its maps.
     The interpretation stage runs the PFN energy regression of the v5 candidates and the shower-shape PID. The
     CLUEstering and Cornetto parameters are tuned; the other parameters are the module defaults.
     With ``heterogeneous`` (the ``ticl_v6`` modifier without ``ticl_v6_host``), the shower-shape PID of the
     CLUEstering tracksters, the Recovery iteration, the Cornetto linking and the superclustering DNN run on the device,
-    and their results are converted under the same labels."""
+    and their results are converted under the same labels. With ``jet_regions``, the offline target also has the jet
+    regions of :data:`JET_REGIONS` (``ticlTracksterLinksJetRegions``)."""
     # The PFN gives the energy regression; the PID comes from the shower shape and the layer-cluster profile of the
     # final tracksters and footprints, with the EM score on the scale of the linking CNN of v5 in every energy bin.
     pfn = candidate_defaults()["pluginInferenceAlgoTracksterInferenceByPFN"].clone(
@@ -440,6 +447,8 @@ def v6(name="v6", target="offline", heterogeneous=False):
         # An extra collection, ticlCandidateRegional: the candidates with the regional Jet+Track balance of the final
         # tracksters with at least 20 GeV of jet-member tracks from the first vertex. pfTICL reads ticlCandidate.
         cfg.regional_balance(**{k: cms.double(v) for k, v in JET_PLUS_TRACK_DEPOSIT.items()})
+        if jet_regions:
+            cfg.jet_regions(**JET_REGIONS)
     if cfg.target.timing_label is None:
         cfg.include_mtd = False  # a target without MTD timing has no mtdSoA stage
     return cfg

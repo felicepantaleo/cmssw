@@ -58,6 +58,8 @@ class Target:
     timing_label: Optional[str] = "mtdSoA"
     # label of the candidates with the regional Jet+Track balance, and the vertices of its gate (None: not used)
     regional_label: str = "ticlCandidateRegional"
+    # label of the jet regions: a second linking of the linked tracksters with the CLUEstering2D plugin
+    jet_regions_label: str = "ticlTracksterLinksJetRegions"
     vertices_label: Optional[str] = "offlinePrimaryVertices4D"
 
     # -- group naming ------------------------------------------------------ #
@@ -168,6 +170,7 @@ HLT = Target(
     mtd_label="hltMtdSoA",
     pf_label="hltPfTICL",
     regional_label="hltTiclCandidateRegional",
+    jet_regions_label="hltTiclTracksterLinksJetRegions",
     vertices_label=None,
     grouping="Sequence",
     group_names={

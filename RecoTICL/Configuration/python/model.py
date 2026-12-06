@@ -106,6 +106,7 @@ class TICLConfig:
         self.interpretations_spec: Optional[Dict] = None
         self.pf_spec: Optional[Dict] = None
         self.regional_spec: Optional[Dict] = None
+        self.jet_regions_spec: Optional[Dict] = None
         self.include_layer_tile = True
         self.include_mtd = True
         self.include_candidate = False
@@ -267,6 +268,14 @@ class TICLConfig:
         """An extra candidate collection with the regional Jet+Track balance of the candidates
         (``TICLCandidateRegionalBalanceProducer``), in the candidate stage. The particle flow keeps the candidates."""
         self.regional_spec = overrides
+        self._current = None
+        return self
+
+    def jet_regions(self, **linking):
+        """Jet regions (``ticlTracksterLinksJetRegions``): a ``TracksterLinksProducer`` with the ``CLUEstering2D``
+        linking on the linked tracksters and on the tracksters of the last linking input, with these plugin parameters.
+        Its first input is the input of the interpretation stage. The module runs only when a consumer reads it."""
+        self.jet_regions_spec = linking
         self._current = None
         return self
 

@@ -39,3 +39,5 @@
       command="python3 ${LOCALTOP}/src/RecoTICL/Configuration/test/test_device_pid.py"/>
 <test name="testPyTICLHGCalOnly"
       command="python3 ${LOCALTOP}/src/RecoTICL/Configuration/test/test_hgcal_only.py"/>
+<test name="testPyTICLJetRegions"
+      command="python3 ${LOCALTOP}/src/RecoTICL/Configuration/test/test_jet_regions.py"/>

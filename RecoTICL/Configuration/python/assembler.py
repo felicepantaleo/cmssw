@@ -466,6 +466,20 @@ def _build_regional(overrides, target):
     return base.clone(**ov)
 
 
+def _build_jet_regions(links_label, last_input_label, linking, target):
+    """The jet regions: the CLUEstering2D linking of the linked tracksters (the input of the interpretation stage) and
+    of the tracksters of the last linking input. The member indices of a region count in that order."""
+    base = _cfi_default("TracksterLinksProducer")
+    ov = dict(tracksters_collections=cms.VInputTag(links_label, last_input_label),
+              linkingPSet=cms.PSet(type=cms.string("CLUEstering2D"), algo_verbosity=cms.int32(0), **linking),
+              regressionAndPid=cms.bool(False))
+    if target.lc_tag() is not None:
+        ov["layer_clusters"] = target.lc_tag()
+        ov["layer_clustersTime"] = target.lc_time_tag()
+        ov["original_masks"] = cms.VInputTag(target.initial_mask_str())
+    return base.clone(**ov)
+
+
 def _build_mtd():
     return _cfi_default("MTDSoAProducer").clone()
 
@@ -663,6 +677,10 @@ def assemble(cfg):
 
     if target.links_label in m:
         links_children.append(target.links_label)
+        if cfg.jet_regions_spec is not None:
+            m[target.jet_regions_label] = _build_jet_regions(
+                target.links_label, target.trackster_label(cfg.links_spec.collections[-1]), cfg.jet_regions_spec, target)
+            links_children.append(target.jet_regions_label)
         if target.gname("superclustering") in t:
             links_children.append(target.gname("superclustering"))
         mkgroup(target.gname("links"), *links_children)
