@@ -27,6 +27,7 @@
 <use name="RecoTICL/Common"/>
 <use name="RecoTICL/Inference"/>
 <use name="RecoTICL/Interpretation"/>
+<use name="RecoTICL/Linking"/>
 <use name="TrackingTools/GeomPropagators"/>
 <use name="TrackingTools/Records"/>
 <use name="TrackingTools/TrajectoryState"/>

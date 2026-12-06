@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "DataFormats/CaloRecHit/interface/CaloCluster.h"
@@ -61,6 +62,41 @@ namespace ticl {
   // Four-vector of the neutral of a region: energy max(0, eCalo - eTrack) along the raw-energy-weighted position. No
   // value when this energy or eCalo is not positive.
   std::optional<TICLCandidate::LorentzVector> regionalNeutralP4(const RegionEnergy &region);
+
+  // The region that holds more than half of the layer-cluster energy (E / multiplicity) of the tracksters, else -1.
+  // lcRegion gives the region of each layer cluster (-1: none).
+  int regionOfTracksters(const std::vector<const Trackster *> &tracksters,
+                         const std::vector<reco::CaloCluster> &layerClusters,
+                         const std::vector<int> &lcRegion);
+
+  // Search of the nearest point in two dimensions, on a grid with cells of size maxDistance. With periodicY, y has the
+  // period 2 pi. Only the points with use set enter the grid.
+  class NearestPointGrid {
+  public:
+    NearestPointGrid(const std::vector<float> &x,
+                     const std::vector<float> &y,
+                     const std::vector<char> &use,
+                     double maxDistance,
+                     bool periodicY);
+    // Index of the nearest point within maxDistance of (x, y), else -1. At equal distance, the last point found in the
+    // order of the cells wins.
+    int nearest(double x, double y) const;
+
+  private:
+    std::pair<long, long> cellOf(double x, double y) const;
+    long wrap(long iy) const;
+
+    const std::vector<float> &x_;
+    const std::vector<float> &y_;
+    const double maxDistance_;
+    const bool periodicY_;
+    double loX_ = 0.;
+    double loY_ = 0.;
+    double cellY_ = 1.;
+    long nX_ = 0;
+    long nY_ = 0;
+    std::vector<std::vector<int>> cells_;
+  };
 
 }  // namespace ticl
 

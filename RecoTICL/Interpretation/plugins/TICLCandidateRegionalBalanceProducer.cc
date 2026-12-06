@@ -7,8 +7,16 @@
 // the dropped energy of the final trackster, and R(p) p = (expectedDepositResponse + expectedDepositLogSlope ln p) p
 // for each jet-member track of the region. The muon products follow the output candidates. With an empty vertices tag
 // the output is a copy of the input.
+// With a regions tag, the regions are the jet regions of a TracksterLinksProducer with the CLUEstering2D linking, whose
+// inputs are regionMembers, with the same regionCoordinates and regionMaxDistance. E_calo of a region is the raw energy
+// of its member tracksters. The track of a charged candidate joins the region of the nearest point of a region within
+// regionMaxDistance of its HGCAL impact, and R(p) p of every such track is subtracted. A region passes when its E_calo
+// is positive and its jet-member tracks with |dz| < maxDz to the first vertex have a pT sum of at least minPVTrackPt.
+// A neutral candidate goes into a passing region, and is removed, when the region holds more than half of the
+// layer-cluster energy of its candidate tracksters. The charged candidates do not change.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <numeric>
@@ -17,6 +25,7 @@
 #include <vector>
 
 #include "DataFormats/CaloRecHit/interface/CaloCluster.h"
+#include "DataFormats/Common/interface/MultiSpan.h"
 #include "DataFormats/Common/interface/ValueMap.h"
 #include "DataFormats/HGCalReco/interface/TICLCandidate.h"
 #include "DataFormats/HGCalReco/interface/Trackster.h"
@@ -31,8 +40,12 @@
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
+#include "FWCore/Utilities/interface/ESGetToken.h"
 #include "FWCore/Utilities/interface/Exception.h"
+#include "Geometry/HGCalCommonData/interface/HGCalDDDConstants.h"
+#include "Geometry/Records/interface/IdealGeometryRecord.h"
 #include "RecoTICL/Interpretation/interface/AssignmentMaps.h"
+#include "RecoTICL/Linking/interface/JetRegionPoints.h"
 #include "RecoTICL/Interpretation/interface/RegionalBalance.h"
 
 using namespace ticl;
@@ -43,7 +56,7 @@ public:
 
   static void fillDescriptions(edm::ConfigurationDescriptions &descriptions);
 
-  void produce(edm::StreamID, edm::Event &evt, const edm::EventSetup &) const override;
+  void produce(edm::StreamID, edm::Event &evt, const edm::EventSetup &es) const override;
 
 private:
   // The output candidates and, for each of them, the index of its input candidate (-1 for a regional neutral).
@@ -54,6 +67,10 @@ private:
   Output balance(const edm::Event &evt,
                  const std::vector<TICLCandidate> &candidates,
                  const edm::Handle<std::vector<Trackster>> &candidateTracksters_h) const;
+  Output regionBalance(const edm::Event &evt,
+                       const edm::EventSetup &es,
+                       const std::vector<TICLCandidate> &candidates,
+                       const edm::Handle<std::vector<Trackster>> &candidateTracksters_h) const;
 
   const edm::EDGetTokenT<std::vector<TICLCandidate>> candidates_token_;
   const edm::EDGetTokenT<std::vector<Trackster>> candidateTracksters_token_;
@@ -72,12 +89,28 @@ private:
   const double neutralDR_;
   const double expectedDepositResponse_;
   const double expectedDepositLogSlope_;
+  const bool jetRegions_;
+  const edm::EDGetTokenT<std::vector<std::vector<unsigned int>>> regions_token_;
+  std::vector<edm::EDGetTokenT<std::vector<Trackster>>> regionMembers_tokens_;
+  const edm::EDGetTokenT<std::vector<float>> impactEta_token_;
+  const edm::EDGetTokenT<std::vector<float>> impactPhi_token_;
+  const bool face_;
+  const double regionMaxDistance_;
+  const edm::ESGetToken<HGCalDDDConstants, IdealGeometryRecord> hgcons_token_;
 };
 
 namespace {
   edm::InputTag instanceTag(const edm::ParameterSet &ps, const std::string &name, const std::string &instance) {
     const auto &tag = ps.getParameter<edm::InputTag>(name);
     return edm::InputTag(tag.label(), instance, tag.process());
+  }
+  bool faceOf(const std::string &coordinates) {
+    if (coordinates == "etaPhi")
+      return false;
+    if (coordinates == "face")
+      return true;
+    throw cms::Exception("Configuration")
+        << "TICLCandidateRegionalBalanceProducer: unknown regionCoordinates " << coordinates;
   }
 }  // namespace
 
@@ -106,7 +139,27 @@ TICLCandidateRegionalBalanceProducer::TICLCandidateRegionalBalanceProducer(const
       maxDz_(ps.getParameter<double>("maxDz")),
       neutralDR_(ps.getParameter<double>("neutralDR")),
       expectedDepositResponse_(ps.getParameter<double>("expectedDepositResponse")),
-      expectedDepositLogSlope_(ps.getParameter<double>("expectedDepositLogSlope")) {
+      expectedDepositLogSlope_(ps.getParameter<double>("expectedDepositLogSlope")),
+      jetRegions_(!copyOnly_ && !ps.getParameter<edm::InputTag>("regions").label().empty()),
+      regions_token_(jetRegions_ ? consumes<std::vector<std::vector<unsigned int>>>(
+                                       instanceTag(ps, "regions", "linkedTracksterIdToInputTracksterId"))
+                                 : edm::EDGetTokenT<std::vector<std::vector<unsigned int>>>()),
+      impactEta_token_(jetRegions_ ? consumes<std::vector<float>>(instanceTag(ps, "interpretations", "trackImpactEta"))
+                                   : edm::EDGetTokenT<std::vector<float>>()),
+      impactPhi_token_(jetRegions_ ? consumes<std::vector<float>>(instanceTag(ps, "interpretations", "trackImpactPhi"))
+                                   : edm::EDGetTokenT<std::vector<float>>()),
+      face_(faceOf(ps.getParameter<std::string>("regionCoordinates"))),
+      regionMaxDistance_(ps.getParameter<double>("regionMaxDistance")),
+      hgcons_token_(jetRegions_ && face_
+                        ? esConsumes<HGCalDDDConstants, IdealGeometryRecord>(edm::ESInputTag("", "HGCalEESensitive"))
+                        : edm::ESGetToken<HGCalDDDConstants, IdealGeometryRecord>()) {
+  if (jetRegions_) {
+    for (auto const &tag : ps.getParameter<std::vector<edm::InputTag>>("regionMembers"))
+      regionMembers_tokens_.push_back(consumes<std::vector<Trackster>>(tag));
+    if (!(regionMaxDistance_ > 0.))
+      throw cms::Exception("Configuration")
+          << "TICLCandidateRegionalBalanceProducer: regionMaxDistance must be positive";
+  }
   produces<std::vector<TICLCandidate>>();
   produces<edm::ValueMap<reco::MuonRef>>("muons");
   produces<std::vector<int>>("muonTrackType");
@@ -215,7 +268,123 @@ TICLCandidateRegionalBalanceProducer::Output TICLCandidateRegionalBalanceProduce
   return out;
 }
 
-void TICLCandidateRegionalBalanceProducer::produce(edm::StreamID, edm::Event &evt, const edm::EventSetup &) const {
+TICLCandidateRegionalBalanceProducer::Output TICLCandidateRegionalBalanceProducer::regionBalance(
+    const edm::Event &evt,
+    const edm::EventSetup &es,
+    const std::vector<TICLCandidate> &candidates,
+    const edm::Handle<std::vector<Trackster>> &candidateTracksters_h) const {
+  const auto &trackMode = evt.get(trackMode_token_);
+  const auto &layerClusters = evt.get(layerClusters_token_);
+  const auto &vertices = evt.get(vertices_token_);
+  const auto &impactEta = evt.get(impactEta_token_);
+  const auto &impactPhi = evt.get(impactPhi_token_);
+  const auto &regionLinks = evt.get(regions_token_);
+  edm::MultiSpan<Trackster> members;
+  for (auto const &token : regionMembers_tokens_)
+    members.add(evt.get(token));
+  const double zFace = face_ ? es.getData(hgcons_token_).waferZ(1, true) : 0.;
+  const bool vertexValid = !vertices.empty() && !vertices.front().isFake();
+
+  // The region of each member trackster, then per side the points of the regions and the region of each layer cluster
+  // (the first region in the order of the points).
+  std::vector<int> memberRegion(members.size(), -1);
+  for (std::size_t r = 0; r < regionLinks.size(); ++r)
+    for (auto i : regionLinks[r]) {
+      if (i >= members.size())
+        throw cms::Exception("LogicError")
+            << "TICLCandidateRegionalBalanceProducer: region member " << i << " of " << members.size() << " tracksters";
+      memberRegion[i] = static_cast<int>(r);
+    }
+  const auto points = jetRegionPoints(members, layerClusters.size(), face_, zFace);
+  std::vector<RegionEnergy> regions(regionLinks.size());
+  std::vector<int> lcRegion(layerClusters.size(), -1);
+  std::array<std::vector<int>, 2> pointRegion;
+  std::array<std::vector<char>, 2> inRegion;
+  for (int side = 0; side < 2; ++side) {
+    auto const &index = points.index[side];
+    pointRegion[side].assign(index.size(), -1);
+    inRegion[side].assign(index.size(), 0);
+    for (std::size_t i = 0; i < index.size(); ++i) {
+      const int j = memberRegion[index[i]];
+      if (j < 0)
+        continue;
+      pointRegion[side][i] = j;
+      inRegion[side][i] = 1;
+      regions[j].addCalo(members[index[i]]);
+      for (auto lc : members[index[i]].vertices())
+        if (lc < layerClusters.size() && lcRegion[lc] < 0)
+          lcRegion[lc] = j;
+    }
+  }
+  const std::array<NearestPointGrid, 2> grids{
+      NearestPointGrid(points.c1[0], points.c2[0], inRegion[0], regionMaxDistance_, !face_),
+      NearestPointGrid(points.c1[1], points.c2[1], inRegion[1], regionMaxDistance_, !face_)};
+
+  // The tracks of the charged candidates: the expected deposits and the gate.
+  std::vector<double> pvTrackPt(regions.size(), 0.);
+  for (auto const &c : candidates) {
+    auto const tk = c.trackPtr();
+    if (c.charge() == 0 || tk.isNull() || tk.key() >= impactEta.size() || !std::isfinite(impactEta[tk.key()]))
+      continue;
+    const double eta = impactEta[tk.key()];
+    const double phi = impactPhi[tk.key()];
+    const int side = eta > 0.;
+    const double rho = zFace / std::sinh(std::abs(eta));
+    const int best =
+        face_ ? grids[side].nearest(rho * std::cos(phi), rho * std::sin(phi)) : grids[side].nearest(eta, phi);
+    if (best < 0)
+      continue;
+    const int j = pointRegion[side][best];
+    auto const &track = *tk;
+    regions[j].eTrack += regionalExpectedDeposit(track.p(), expectedDepositResponse_, expectedDepositLogSlope_);
+    const bool jetMember =
+        tk.key() < trackMode.size() && trackMode[tk.key()] == static_cast<int>(TrackMode::kJetMember);
+    if (vertexValid && jetMember && std::abs(track.dz(vertices.front().position())) < maxDz_)
+      pvTrackPt[j] += track.pt();
+  }
+  std::vector<char> passing(regions.size(), 0);
+  for (std::size_t j = 0; j < regions.size(); ++j)
+    passing[j] = vertexValid && regions[j].eCalo > 0. && pvTrackPt[j] >= minPVTrackPt_;
+
+  Output out;
+  std::vector<std::vector<edm::Ptr<Trackster>>> regionTracksters(regions.size());
+  for (std::size_t i = 0; i < candidates.size(); ++i) {
+    auto const &c = candidates[i];
+    if (c.charge() == 0) {
+      std::vector<edm::Ptr<Trackster>> own;
+      std::vector<const Trackster *> ownTracksters;
+      for (auto const &t : c.tracksters())
+        if (t.isNonnull() && t.id() == candidateTracksters_h.id()) {
+          own.push_back(t);
+          ownTracksters.push_back(t.get());
+        }
+      const int j = own.empty() ? -1 : regionOfTracksters(ownTracksters, layerClusters, lcRegion);
+      if (j >= 0 && passing[j]) {
+        regionTracksters[j].insert(regionTracksters[j].end(), own.begin(), own.end());
+        continue;
+      }
+    }
+    out.candidates.push_back(c);
+    out.source.push_back(static_cast<int>(i));
+  }
+  for (std::size_t j = 0; j < regions.size(); ++j) {
+    if (!passing[j])
+      continue;
+    const auto p4 = regionalNeutralP4(regions[j]);
+    if (!p4)
+      continue;
+    TICLCandidate neutral(0, *p4);
+    neutral.setPdgId(130);
+    neutral.setRawEnergy(regions[j].eCalo);
+    for (auto const &ts : regionTracksters[j])
+      neutral.appendTrackster(ts);
+    out.candidates.push_back(neutral);
+    out.source.push_back(-1);
+  }
+  return out;
+}
+
+void TICLCandidateRegionalBalanceProducer::produce(edm::StreamID, edm::Event &evt, const edm::EventSetup &es) const {
   const auto candidates_h = evt.getHandle(candidates_token_);
   const auto &candidates = *candidates_h;
   const auto &muons = evt.get(muons_token_);
@@ -231,6 +400,8 @@ void TICLCandidateRegionalBalanceProducer::produce(edm::StreamID, edm::Event &ev
     out.candidates = candidates;
     out.source.resize(candidates.size());
     std::iota(out.source.begin(), out.source.end(), 0);
+  } else if (jetRegions_) {
+    out = regionBalance(evt, es, candidates, evt.getHandle(candidateTracksters_token_));
   } else {
     out = balance(evt, candidates, evt.getHandle(candidateTracksters_token_));
   }
@@ -277,6 +448,17 @@ void TICLCandidateRegionalBalanceProducer::fillDescriptions(edm::ConfigurationDe
       ->setComment("Response of the expected raw deposit (response + logSlope ln p) p of a track.");
   desc.add<double>("expectedDepositLogSlope", 0.0915)
       ->setComment("Log slope of the expected raw deposit (response + logSlope ln p) p of a track.");
+  desc.add<edm::InputTag>("regions", edm::InputTag(""))
+      ->setComment(
+          "Jet regions: a TracksterLinksProducer with the CLUEstering2D linking. Empty: the final tracksters are the "
+          "regions.");
+  desc.add<std::vector<edm::InputTag>>("regionMembers",
+                                       {edm::InputTag("ticlTracksterLinks"), edm::InputTag("ticlTrackstersRecovery")})
+      ->setComment("With regions: the tracksters_collections of the region producer.");
+  desc.add<std::string>("regionCoordinates", "etaPhi")
+      ->setComment("With regions: the coordinates of the region producer, etaPhi or face.");
+  desc.add<double>("regionMaxDistance", 0.10)
+      ->setComment("With regions: the maxDistance of the region producer; the reach of a track impact.");
   descriptions.add("ticlCandidateRegionalBalanceProducer", desc);
 }
 

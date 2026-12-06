@@ -92,3 +92,34 @@ TEST_CASE("regional balance: dropped energy of a final trackster", "[RegionalBal
   std::vector<float> small(1, 0.f);
   CHECK_THROWS(ticl::addLayerClusterFractions(candidate, small));
 }
+
+TEST_CASE("jet regions: the region of a neutral and the nearest point of a track", "[RegionalBalance]") {
+  std::vector<reco::CaloCluster> lcs(4);
+  for (std::size_t i = 0; i < lcs.size(); ++i)
+    lcs[i].setEnergy(10.);
+  const std::vector<int> lcRegion{0, 0, 1, -1};
+  SECTION("more than half of the layer-cluster energy in one region") {
+    const auto t = trackster(30.f, 2.0, 0.5, {0, 1, 2});
+    CHECK(ticl::regionOfTracksters({&t}, lcs, lcRegion) == 0);
+  }
+  SECTION("half of the energy is not enough") {
+    const auto t = trackster(20.f, 2.0, 0.5, {0, 3});
+    CHECK(ticl::regionOfTracksters({&t}, lcs, lcRegion) == -1);
+  }
+  SECTION("nearest point within the distance, across phi = 0") {
+    const std::vector<float> x{2.0f, 2.0f, 2.5f};
+    const std::vector<float> y{0.02f, 3.0f, 6.2f};
+    const std::vector<char> use{1, 1, 0};
+    const ticl::NearestPointGrid grid(x, y, use, 0.1, true);
+    CHECK(grid.nearest(2.0, -0.03) == 0);
+    CHECK(grid.nearest(2.0, 3.05) == 1);
+    // The point at 6.2 is not used, and nothing is within 0.1 of (2.5, -0.08).
+    CHECK(grid.nearest(2.5, -0.08) == -1);
+    CHECK(grid.nearest(2.2, 0.02) == -1);
+  }
+  SECTION("no point") {
+    const std::vector<float> none;
+    const ticl::NearestPointGrid grid(none, none, {}, 0.1, false);
+    CHECK(grid.nearest(0., 0.) == -1);
+  }
+}

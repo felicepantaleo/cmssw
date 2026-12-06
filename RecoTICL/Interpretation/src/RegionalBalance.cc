@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "DataFormats/Math/interface/deltaPhi.h"
 #include "DataFormats/Math/interface/deltaR.h"
 #include "FWCore/Utilities/interface/Exception.h"
 #include "RecoTICL/Interpretation/interface/AssignmentMaps.h"
@@ -119,6 +120,105 @@ namespace ticl {
     if (!(e > 0.) || !(region.eCalo > 0.))
       return std::nullopt;
     return masslessAlong(e, region.x / region.eCalo, region.y / region.eCalo, region.z / region.eCalo);
+  }
+
+  int regionOfTracksters(const std::vector<const Trackster *> &tracksters,
+                         const std::vector<reco::CaloCluster> &layerClusters,
+                         const std::vector<int> &lcRegion) {
+    std::vector<std::pair<int, double>> w;
+    double total = 0.;
+    for (auto const *t : tracksters) {
+      auto const &v = t->vertices();
+      auto const &m = t->vertex_multiplicity();
+      for (std::size_t i = 0; i < v.size() && i < m.size(); ++i) {
+        if (v[i] >= layerClusters.size() || !(m[i] > 0.f))
+          continue;
+        const double e = layerClusters[v[i]].energy() / m[i];
+        total += e;
+        const int j = lcRegion[v[i]];
+        if (j < 0)
+          continue;
+        auto it = std::find_if(w.begin(), w.end(), [j](auto const &x) { return x.first == j; });
+        if (it == w.end())
+          w.emplace_back(j, e);
+        else
+          it->second += e;
+      }
+    }
+    auto best = std::max_element(w.begin(), w.end(), [](auto const &a, auto const &b) { return a.second < b.second; });
+    return best != w.end() && best->second > 0.5 * total ? best->first : -1;
+  }
+
+  NearestPointGrid::NearestPointGrid(const std::vector<float> &x,
+                                     const std::vector<float> &y,
+                                     const std::vector<char> &use,
+                                     double maxDistance,
+                                     bool periodicY)
+      : x_(x), y_(y), maxDistance_(maxDistance), periodicY_(periodicY) {
+    double hiX = -1., loY = 0., hiY = -1.;
+    bool any = false;
+    for (std::size_t i = 0; i < x.size(); ++i)
+      if (use[i]) {
+        loX_ = any ? std::min<double>(loX_, x[i]) : x[i];
+        hiX = any ? std::max<double>(hiX, x[i]) : x[i];
+        loY = any ? std::min<double>(loY, y[i]) : y[i];
+        hiY = any ? std::max<double>(hiY, y[i]) : y[i];
+        any = true;
+      }
+    if (!any)
+      return;
+    nX_ = static_cast<long>(std::floor((hiX - loX_) / maxDistance_)) + 1;
+    if (periodicY_) {
+      nY_ = std::max(3L, static_cast<long>(std::floor(2. * M_PI / maxDistance_)));
+      cellY_ = 2. * M_PI / nY_;
+      loY_ = -M_PI;
+    } else {
+      cellY_ = maxDistance_;
+      loY_ = loY;
+      nY_ = static_cast<long>(std::floor((hiY - loY) / cellY_)) + 1;
+    }
+    cells_.assign(nX_ * nY_, {});
+    for (std::size_t i = 0; i < x.size(); ++i)
+      if (use[i]) {
+        const auto [ix, iy] = cellOf(x[i], y[i]);
+        cells_[ix * nY_ + iy].push_back(i);
+      }
+  }
+
+  long NearestPointGrid::wrap(long iy) const { return periodicY_ ? ((iy % nY_) + nY_) % nY_ : iy; }
+
+  std::pair<long, long> NearestPointGrid::cellOf(double x, double y) const {
+    if (periodicY_)
+      y -= 2. * M_PI * std::floor((y + M_PI) / (2. * M_PI));
+    return {static_cast<long>(std::floor((x - loX_) / maxDistance_)),
+            wrap(static_cast<long>(std::floor((y - loY_) / cellY_)))};
+  }
+
+  int NearestPointGrid::nearest(double x, double y) const {
+    if (cells_.empty())
+      return -1;
+    const auto [ix, iy] = cellOf(x, y);
+    int best = -1;
+    double bestD2 = maxDistance_ * maxDistance_;
+    for (long dx = -1; dx <= 1; ++dx) {
+      const long kx = ix + dx;
+      if (kx < 0 || kx >= nX_)
+        continue;
+      for (long dy = -1; dy <= 1; ++dy) {
+        const long ky = periodicY_ ? wrap(iy + dy) : iy + dy;
+        if (ky < 0 || ky >= nY_)
+          continue;
+        for (int i : cells_[kx * nY_ + ky]) {
+          const double a = x_[i] - x;
+          const double b = periodicY_ ? reco::deltaPhi(double(y_[i]), y) : y_[i] - y;
+          if (a * a + b * b <= bestD2) {
+            bestD2 = a * a + b * b;
+            best = i;
+          }
+        }
+      }
+    }
+    return best;
   }
 
 }  // namespace ticl

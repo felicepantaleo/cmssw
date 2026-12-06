@@ -705,7 +705,15 @@ def assemble(cfg):
         m[target.candidate_label] = _build_candidate(cfg.candidate_spec, target)
         candidate_children = [target.interpretations_label, target.candidate_label]
         if cfg.regional_spec is not None:
-            m[target.regional_label] = _build_regional(cfg.regional_spec, target)
+            regional = dict(cfg.regional_spec)
+            if target.jet_regions_label in m:
+                # The regional balance on the jet regions, with the inputs and the reach of the region producer.
+                jet_regions = m[target.jet_regions_label]
+                regional.update(regions=cms.InputTag(target.jet_regions_label),
+                                regionMembers=cms.VInputTag(*jet_regions.tracksters_collections),
+                                regionCoordinates=cms.string(jet_regions.linkingPSet.coordinates.value()),
+                                regionMaxDistance=cms.double(jet_regions.linkingPSet.maxDistance.value()))
+            m[target.regional_label] = _build_regional(regional, target)
             candidate_children.append(target.regional_label)
         mkgroup(target.gname("candidate"), *candidate_children)
     elif cfg.include_candidate:

@@ -45,6 +45,13 @@ def main():
             print("FAIL: %s.%s is %r, expected %r" % (LABEL, name, getattr(regions.linkingPSet, name).value(),
                                                      value.value()))
             ok = False
+    regional = on["ticlCandidateRegional"]
+    if (regional.regions.value() != LABEL
+            or tags(regional.regionMembers) != tags(regions.tracksters_collections)
+            or regional.regionCoordinates.value() != regions.linkingPSet.coordinates.value()
+            or regional.regionMaxDistance.value() != regions.linkingPSet.maxDistance.value()):
+        print("FAIL: ticlCandidateRegional does not read the jet regions with their inputs and reach")
+        ok = False
     # Every module of the default preset is the same with jet_regions.
     for label, module in off.items():
         if label in on and on[label].dumpPython() != module.dumpPython() and label not in CONSUMERS:
@@ -55,7 +62,7 @@ def main():
 
 
 # The modules that read the jet regions with jet_regions.
-CONSUMERS = set()
+CONSUMERS = {"ticlCandidateRegional"}
 
 if __name__ == "__main__":
     sys.exit(main())

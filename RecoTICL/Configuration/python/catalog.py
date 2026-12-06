@@ -247,6 +247,8 @@ _SPECS = [
             Consumed("candidates", T_CANDIDATES),
             Consumed("interpretations", T_TRACKSTERS),
             Consumed("layerClusters", T_CALOCLUSTERS),
+            Consumed("regions", T_LINKS),
+            Consumed("regionMembers", T_TRACKSTERS, vector=True),
         ),
         external_inputs=("vertices",),
     ),
