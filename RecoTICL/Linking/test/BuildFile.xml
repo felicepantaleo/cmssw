@@ -25,3 +25,10 @@
   <use name="RecoTICL/Linking"/>
   <flags ALPAKA_BACKENDS="1"/>
 </bin>
+<bin name="testCLUEstering2D" file="CLUEstering2D_t.cpp,../plugins/CLUEstering2D.cc">
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/HGCalReco"/>
+  <use name="cluestering"/>
+  <use name="alpaka-serial"/>
+  <use name="catch2"/>
+</bin>

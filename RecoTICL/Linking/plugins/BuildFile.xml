@@ -25,6 +25,9 @@
 <library file="*.cc" name="RecoTICLLinkingPlugins">
   <!-- only the host linking: the portable plugin must not device-link the device code of RecoTICL/Inference -->
   <use name="RecoTICL/Inference"/>
+  <!-- CLUEstering2D.cc calls CLUEstering on the serial host backend -->
+  <use name="cluestering"/>
+  <use name="alpaka-serial"/>
   <flags EDM_PLUGIN="1"/>
 </library>
 
