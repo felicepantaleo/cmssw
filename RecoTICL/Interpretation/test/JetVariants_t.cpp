@@ -68,3 +68,20 @@ TEST_CASE("The jet energy test applies from the minimum summed momentum", "[JetV
   REQUIRE_FALSE(ticl::jetEnergyTooLow(5.f, 15.f, 0.4f, 16.f));
   REQUIRE_FALSE(ticl::jetEnergyTooLow(6.f, 15.f, 0.4f, 0.f));
 }
+
+TEST_CASE("Jet hypotheses of the jet regions", "[JetVariants]") {
+  // Footprint tracksters 0 to 3; members 4 and 5 are not in the footprint input.
+  const auto regions = ticl::footprintRegions({{0, 1, 4}, {2}, {5}, {3}}, 4);
+  REQUIRE(regions == std::vector<std::vector<unsigned int>>{{0, 1}, {2}, {}, {3}});
+  const std::vector<float> energy{6.f, 4.f, 5.f, 3.f};
+  const std::vector<float> trackP{4.f, 5.f, 6.f, 2.f, 1.f};
+  // Tracks 0 and 1 point into region 0, track 2 into region 1, track 3 into the region without footprint.
+  const std::vector<int> trackRegion{0, 0, 1, 2, -1};
+  const auto jets = ticl::regionJets(regions, trackRegion, trackP, energy, 0.f, 0.f);
+  REQUIRE(jets.size() == 1);
+  CHECK(jets[0].tracks == std::vector<int>{0, 1});
+  CHECK(jets[0].tracksters == std::vector<unsigned int>{0, 1});
+  CHECK_THAT(jets[0].score, Catch::Matchers::WithinAbs(1.f - 1.f / 10.f, 1e-6));
+  // With min_jet_energy_over_p 1.2, the footprint energy 10 GeV is below 1.2 x 9 GeV: no hypothesis.
+  CHECK(ticl::regionJets(regions, trackRegion, trackP, energy, 1.2f, 0.f).empty());
+}

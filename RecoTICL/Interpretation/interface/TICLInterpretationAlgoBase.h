@@ -69,6 +69,8 @@ namespace ticl {
       const std::vector<bool>& maskedTracks;
       // HGCAL front impact of each selected track, by track index; null when the producer does not compute them.
       const std::vector<TrackImpact>* impacts;
+      // Member tracksters of each jet region, as indices in tracksters; null without jet regions.
+      const std::vector<std::vector<unsigned int>>* jetRegions;
 
       Inputs(const edm::Event& eV,
              const edm::EventSetup& eS,
@@ -77,7 +79,8 @@ namespace ticl {
              const edm::MultiSpan<Trackster>& tS,
              const edm::Handle<std::vector<T>> trks,
              const std::vector<bool>& mT,
-             const std::vector<TrackImpact>* imp = nullptr)
+             const std::vector<TrackImpact>* imp = nullptr,
+             const std::vector<std::vector<unsigned int>>* jR = nullptr)
           : ev(eV),
             es(eS),
             layerClusters(lC),
@@ -85,7 +88,8 @@ namespace ticl {
             tracksters(tS),
             tracksHandle(trks),
             maskedTracks(mT),
-            impacts(imp) {}
+            impacts(imp),
+            jetRegions(jR) {}
     };
 
     // maskedTracksters is indexed over input.tracksters and lets several interpretation

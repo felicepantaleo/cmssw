@@ -213,6 +213,7 @@ _SPECS = [
             Consumed("tracksters_collections", T_TRACKSTERS, vector=True),
             Consumed("egamma_tracksters_collections", T_TRACKSTERS, vector=True),
             Consumed("claimUnlinkedTracksters", T_TRACKSTERS, vector=True),
+            Consumed("jetRegionTracksters", T_LINKS),
         ),
         external_inputs=("tracks", "muons", "timingSoA"),
     ),

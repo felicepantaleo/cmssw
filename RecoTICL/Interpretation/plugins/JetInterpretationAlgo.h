@@ -2,7 +2,8 @@
 #define RecoTICL_Interpretation_JetInterpretationAlgo_h
 
 // Jet and recovery opinions. A Jet hypothesis holds several tracks and the trackster (or the union of footprints) they
-// point to, scored by the balance of E and the summed p. A recovery hypothesis holds one track and its footprint.
+// point to, scored by the balance of E and the summed p. With jet regions, each region with at least two tracks also
+// gives a Jet hypothesis on its member tracksters. A recovery hypothesis holds one track and its footprint.
 
 #include "FWCore/Framework/interface/Frameworkfwd.h"
 #include "FWCore/Framework/interface/ESHandle.h"
@@ -52,6 +53,10 @@ namespace ticl {
     void makeSharedFootprintOpinions(const Inputs &input,
                                      std::vector<Trackster> &hypothesisTracksters,
                                      std::vector<Hypothesis> &hypotheses) const;
+    // A selected track points into the jet region of the nearest (deltaR) member trackster in its window.
+    void makeRegionOpinions(const Inputs &input,
+                            std::vector<Trackster> &hypothesisTracksters,
+                            std::vector<Hypothesis> &hypotheses) const;
     // Recovery footprint of a track: indices of the input tracksters and their summed raw energy.
     std::vector<unsigned> footprint(const Inputs &input, size_t iTrack, float &sumE) const;
     // Transverse distance [cm] from a track to a point: through the HGCAL impact when the propagation succeeded, else

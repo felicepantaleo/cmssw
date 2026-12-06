@@ -345,6 +345,8 @@ private:
   std::vector<edm::EDGetTokenT<std::vector<Trackster>>> egamma_tracksters_tokens_;
   // Tracksters whose layer clusters outside the input tracksters join the track-claim pool.
   std::vector<edm::EDGetTokenT<std::vector<Trackster>>> claimUnlinkedTracksters_tokens_;
+  // Member tracksters of the jet regions, as indices in the input of the region producer; empty tag: no jet regions.
+  edm::EDGetTokenT<std::vector<std::vector<unsigned int>>> jetRegions_token_;
   const edm::EDGetTokenT<std::vector<reco::CaloCluster>> clusters_token_;
   const edm::EDGetTokenT<edm::ValueMap<std::pair<float, float>>> clustersTime_token_;
   const edm::EDGetTokenT<std::vector<reco::Track>> tracks_token_;
@@ -486,6 +488,13 @@ TICLInterpretationProducer::TICLInterpretationProducer(const edm::ParameterSet &
     egamma_tracksters_tokens_.emplace_back(consumes<std::vector<Trackster>>(tag));
   for (auto const &tag : ps.getParameter<std::vector<edm::InputTag>>("claimUnlinkedTracksters"))
     claimUnlinkedTracksters_tokens_.emplace_back(consumes<std::vector<Trackster>>(tag));
+  if (const auto &tag = ps.getParameter<edm::InputTag>("jetRegionTracksters"); !tag.label().empty()) {
+    if (tracksters_tokens_.size() != 1)
+      throw cms::Exception("Configuration")
+          << "TICLInterpretationProducer: jetRegionTracksters needs exactly one tracksters_collections entry";
+    jetRegions_token_ = consumes<std::vector<std::vector<unsigned int>>>(
+        edm::InputTag(tag.label(), "linkedTracksterIdToInputTracksterId", tag.process()));
+  }
   if (useMTDTiming_)
     timing_token_ = consumes<MtdHostCollection>(ps.getParameter<edm::InputTag>("timingSoA"));
 
@@ -1252,7 +1261,19 @@ void TICLInterpretationProducer::produce(edm::Event &evt, const edm::EventSetup 
   // Hypotheses, weights and the accepted set.
   InferenceCache inferenceCache;
   const Inputs muonInput(evt, es, layerClusters, layerClustersTimes, tracksters, tracks_h, muonTracks, &impacts);
-  const Inputs allInput(evt, es, layerClusters, layerClustersTimes, tracksters, tracks_h, selected, &impacts);
+  // The members of the jet regions in tracksters: the first input of the region producer is tracksters_collections.
+  const auto jetRegions = jetRegions_token_.isUninitialized()
+                              ? std::vector<std::vector<unsigned int>>()
+                              : footprintRegions(evt.get(jetRegions_token_), tracksters.size());
+  const Inputs allInput(evt,
+                        es,
+                        layerClusters,
+                        layerClustersTimes,
+                        tracksters,
+                        tracks_h,
+                        selected,
+                        &impacts,
+                        jetRegions_token_.isUninitialized() ? nullptr : &jetRegions);
   const Inputs egammaInput(evt, es, layerClusters, layerClustersTimes, superclusters, tracks_h, selected, &impacts);
   const Opinions opinions = makeOpinions(muonInput, allInput, egammaInput, timing_h, inferenceCache);
   const auto &hypotheses = opinions.hypotheses;
@@ -1546,6 +1567,11 @@ void TICLInterpretationProducer::fillDescriptions(edm::ConfigurationDescriptions
       ->setComment(
           "Tracksters whose layer clusters outside the input tracksters join the track-claim pool: the linking "
           "inputs, so that a group the linking does not emit stays available to the tracks.");
+  desc.add<edm::InputTag>("jetRegionTracksters", edm::InputTag())
+      ->setComment(
+          "Jet regions (a TracksterLinksProducer with the CLUEstering2D linking whose first input is the only "
+          "tracksters_collections entry): each region with at least two tracks gives a Jet hypothesis on its members "
+          "of tracksters_collections. Empty: no jet regions.");
   desc.add<edm::InputTag>("layer_clusters", edm::InputTag("hgcalMergeLayerClusters"));
   desc.add<edm::InputTag>("layer_clustersTime", edm::InputTag("hgcalMergeLayerClusters", "timeLayerCluster"));
   desc.add<edm::InputTag>("tracks", edm::InputTag("generalTracks"));

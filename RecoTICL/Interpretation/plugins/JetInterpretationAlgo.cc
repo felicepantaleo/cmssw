@@ -6,6 +6,7 @@
 
 #include "DataFormats/Math/interface/deltaR.h"
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
+#include "FWCore/Utilities/interface/Exception.h"
 
 using namespace ticl;
 
@@ -116,7 +117,57 @@ void JetInterpretationAlgo::makeOpinions(const Inputs &input,
   }
 
   makeSharedFootprintOpinions(input, hypothesisTracksters, hypotheses);
+  if (input.jetRegions != nullptr)
+    makeRegionOpinions(input, hypothesisTracksters, hypotheses);
   makeRecoveryOpinions(input, hypothesisTracksters, hypotheses);
+}
+
+void JetInterpretationAlgo::makeRegionOpinions(const Inputs &input,
+                                               std::vector<Trackster> &hypothesisTracksters,
+                                               std::vector<Hypothesis> &hypotheses) const {
+  const auto &tracks = *input.tracksHandle;
+  const auto &tracksters = input.tracksters;
+  const auto &regions = *input.jetRegions;
+  std::vector<int> memberRegion(tracksters.size(), -1);
+  for (std::size_t r = 0; r < regions.size(); ++r)
+    for (auto iTs : regions[r]) {
+      if (iTs >= tracksters.size())
+        throw cms::Exception("LogicError")
+            << "JetInterpretationAlgo: jet region member " << iTs << " of " << tracksters.size() << " tracksters";
+      if (memberRegion[iTs] < 0)
+        memberRegion[iTs] = static_cast<int>(r);
+    }
+  std::vector<int> trackRegion(tracks.size(), -1);
+  std::vector<float> trackP(tracks.size(), 0.f);
+  for (const unsigned iTrack : selectedTracks_) {
+    trackP[iTrack] = tracks[iTrack].p();
+    float best = delta_tk_ts_;
+    for (unsigned iTs = 0; iTs < tracksters.size(); ++iTs) {
+      if (memberRegion[iTs] < 0 || !inTrackWindow(iTrack, iTs))
+        continue;
+      const auto &w = windows_[iTrack];
+      const auto &t = tracksterAxes_[iTs];
+      const float dR = reco::deltaR(t.eta, t.phi, w.eta, w.phi);
+      if (dR < best) {
+        best = dR;
+        trackRegion[iTrack] = memberRegion[iTs];
+      }
+    }
+  }
+  std::vector<float> energy(tracksters.size());
+  for (unsigned iTs = 0; iTs < tracksters.size(); ++iTs)
+    energy[iTs] = tracksters[iTs].raw_energy();
+  for (auto &jet : regionJets(regions, trackRegion, trackP, energy, min_jet_energy_over_p_, min_jet_min_sum_p_)) {
+    Trackster merged;
+    merged.mergeTracksters(tracksters, jet.tracksters);
+    Hypothesis h;
+    h.type = Hypothesis::Type::Jet;
+    h.score = jet.score;
+    h.trackIdxs = std::move(jet.tracks);
+    h.tracksterIdx = static_cast<int>(hypothesisTracksters.size());
+    hypothesisTracksters.push_back(std::move(merged));
+    hypotheses.push_back(std::move(h));
+  }
 }
 
 void JetInterpretationAlgo::makeRecoveryOpinions(const Inputs &input,

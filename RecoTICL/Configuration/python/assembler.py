@@ -700,8 +700,12 @@ def assemble(cfg):
         sc_label = (target.supercluster_dnn_label
                     if cfg.superclustering_spec is not None else target.links_label)
         claim_labels = [target.trackster_label(n) for n in cfg.links_spec.collections]
+        interpretations = dict(cfg.interpretations_spec)
+        if target.jet_regions_label in m:
+            # The Jet hypotheses of the jet regions.
+            interpretations["jetRegionTracksters"] = cms.InputTag(target.jet_regions_label)
         m[target.interpretations_label] = _build_interpretations(
-            cfg.interpretations_spec, target.links_label, sc_label, claim_labels, target)
+            interpretations, target.links_label, sc_label, claim_labels, target)
         m[target.candidate_label] = _build_candidate(cfg.candidate_spec, target)
         candidate_children = [target.interpretations_label, target.candidate_label]
         if cfg.regional_spec is not None:

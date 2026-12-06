@@ -52,6 +52,9 @@ def main():
             or regional.regionMaxDistance.value() != regions.linkingPSet.maxDistance.value()):
         print("FAIL: ticlCandidateRegional does not read the jet regions with their inputs and reach")
         ok = False
+    if interp.jetRegionTracksters.value() != LABEL:
+        print("FAIL: ticlTracksterInterpretations does not read the jet regions")
+        ok = False
     # Every module of the default preset is the same with jet_regions.
     for label, module in off.items():
         if label in on and on[label].dumpPython() != module.dumpPython() and label not in CONSUMERS:
@@ -62,7 +65,7 @@ def main():
 
 
 # The modules that read the jet regions with jet_regions.
-CONSUMERS = {"ticlCandidateRegional"}
+CONSUMERS = {"ticlCandidateRegional", "ticlTracksterInterpretations"}
 
 if __name__ == "__main__":
     sys.exit(main())

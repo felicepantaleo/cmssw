@@ -1,6 +1,7 @@
 #ifndef RecoTICL_Interpretation_JetVariants_h
 #define RecoTICL_Interpretation_JetVariants_h
 
+#include <cstddef>
 #include <span>
 #include <vector>
 
@@ -45,6 +46,30 @@ namespace ticl {
       const ExpectedDeposit &deposit,
       float minJetEnergyOverP,
       float minJetSumP);
+
+  // The members of each jet region below nFootprint: the footprint tracksters. The region producer concatenates its
+  // inputs, and its first input holds the nFootprint footprint tracksters.
+  std::vector<std::vector<unsigned int>> footprintRegions(const std::vector<std::vector<unsigned int>> &regions,
+                                                          std::size_t nFootprint);
+
+  // A Jet hypothesis of a jet region: its tracks, its footprint tracksters and its score.
+  struct RegionJet {
+    std::vector<int> tracks;
+    std::vector<unsigned int> tracksters;
+    float score;
+  };
+
+  // The Jet hypotheses of the jet regions. regions[r] holds the member tracksters of region r; trackRegion[t] is the
+  // region that track t points into (-1: none). A region with at least two tracks gives one hypothesis on its footprint
+  // (its members), unless jetEnergyTooLow with minJetEnergyOverP and minJetSumP, scored by the balance of the
+  // footprint raw energy and the summed momentum; no hypothesis when the balance is not positive. trackP and
+  // tracksterEnergy are indexed by track and by trackster.
+  std::vector<RegionJet> regionJets(const std::vector<std::vector<unsigned int>> &regions,
+                                    const std::vector<int> &trackRegion,
+                                    std::span<const float> trackP,
+                                    std::span<const float> tracksterEnergy,
+                                    float minJetEnergyOverP,
+                                    float minJetSumP);
 
 }  // namespace ticl
 

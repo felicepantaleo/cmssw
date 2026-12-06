@@ -66,4 +66,47 @@ namespace ticl {
     return variants;
   }
 
+  std::vector<std::vector<unsigned int>> footprintRegions(const std::vector<std::vector<unsigned int>> &regions,
+                                                          std::size_t nFootprint) {
+    std::vector<std::vector<unsigned int>> out;
+    out.reserve(regions.size());
+    for (auto const &members : regions) {
+      auto &r = out.emplace_back();
+      for (auto i : members)
+        if (i < nFootprint)
+          r.push_back(i);
+    }
+    return out;
+  }
+
+  std::vector<RegionJet> regionJets(const std::vector<std::vector<unsigned int>> &regions,
+                                    const std::vector<int> &trackRegion,
+                                    std::span<const float> trackP,
+                                    std::span<const float> tracksterEnergy,
+                                    float minJetEnergyOverP,
+                                    float minJetSumP) {
+    std::vector<std::vector<int>> tracks(regions.size());
+    for (std::size_t t = 0; t < trackRegion.size(); ++t)
+      if (trackRegion[t] >= 0)
+        tracks[trackRegion[t]].push_back(static_cast<int>(t));
+    std::vector<RegionJet> jets;
+    for (std::size_t r = 0; r < regions.size(); ++r) {
+      if (tracks[r].size() < 2 || regions[r].empty())
+        continue;
+      float sumP = 0.f;
+      for (int t : tracks[r])
+        sumP += trackP[t];
+      float e = 0.f;
+      for (auto i : regions[r])
+        e += tracksterEnergy[i];
+      if (jetEnergyTooLow(e, sumP, minJetEnergyOverP, minJetSumP))
+        continue;
+      const float balance = 1.f - std::abs(e - sumP) / std::max(e, sumP);
+      if (balance <= 0.f)
+        continue;
+      jets.push_back({tracks[r], regions[r], balance});
+    }
+    return jets;
+  }
+
 }  // namespace ticl
