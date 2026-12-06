@@ -9,6 +9,7 @@
 <use name="DataFormats/MuonReco"/>
 <use name="DataFormats/ParticleFlowCandidate"/>
 <use name="DataFormats/TrackReco"/>
+<use name="DataFormats/VertexReco"/>
 <use name="FWCore/Framework"/>
 <use name="FWCore/MessageLogger"/>
 <use name="FWCore/ParameterSet"/>
