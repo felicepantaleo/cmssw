@@ -559,6 +559,8 @@ TICLInterpretationProducer::TICLInterpretationProducer(const edm::ParameterSet &
   produces<std::vector<float>>("trackTypeProbabilities");
   produces<std::vector<float>>("neutralSpeciesProbabilities");
   produces<InterpretationHypotheses>("hypotheses");
+  produces<std::vector<float>>("trackImpactEta");
+  produces<std::vector<float>>("trackImpactPhi");
 }
 
 void TICLInterpretationProducer::beginRun(edm::Run const &, edm::EventSetup const &es) {
@@ -1300,6 +1302,19 @@ void TICLInterpretationProducer::produce(edm::Event &evt, const edm::EventSetup 
   evt.put(std::move(maps.neutralPdg), "neutralPdg");
   evt.put(std::move(electronTrackster), "electronTrackster");
   evt.put(std::move(hypothesisProduct), "hypotheses");
+  // Eta and phi of each track at the HGCAL front, for all tracks; NaN when the propagation fails.
+  auto impactEta = std::make_unique<std::vector<float>>(tracks.size(), std::numeric_limits<float>::quiet_NaN());
+  auto impactPhi = std::make_unique<std::vector<float>>(tracks.size(), std::numeric_limits<float>::quiet_NaN());
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    const auto impact =
+        selected[i] ? impacts[i] : propagateToHGCalFront(tracks[i], bfield_.product(), *propagator_, frontDisks_);
+    if (impact.valid) {
+      (*impactEta)[i] = impact.position.eta();
+      (*impactPhi)[i] = impact.position.phi();
+    }
+  }
+  evt.put(std::move(impactEta), "trackImpactEta");
+  evt.put(std::move(impactPhi), "trackImpactPhi");
   evt.put(std::move(tracksterSpecies), "tracksterSpecies");
   evt.put(std::move(tracksterProbabilities), "tracksterSpeciesProbabilities");
   evt.put(std::move(trackProbabilities), "trackTypeProbabilities");

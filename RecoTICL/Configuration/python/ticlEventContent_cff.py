@@ -98,6 +98,8 @@ _v6Reco += ['drop *_ticlCandidate_muons_*', 'drop *_ticlCandidate_muonTrackType_
 _v6Reco += ['drop *_ticlTracksterInterpretations_%s_*' % _instance
             for _instance in ('tracksterSpecies', 'tracksterSpeciesProbabilities', 'trackTypeProbabilities',
                               'neutralSpeciesProbabilities')]
+# The track impacts serve the modules of the same job.
+_v6Reco += ['drop *_ticlTracksterInterpretations_%s_*' % _instance for _instance in ('trackImpactEta', 'trackImpactPhi')]
 # The HGCAL e/gamma superclusters of the electrons and photons and their clusters.
 _v6AOD = ['keep recoSuperClusters_ticlEGammaSuperClusters__*', 'keep recoCaloClusters_ticlEGammaSuperClusters_clusters_*']
 ticl_v6.toModify(TICL_AOD, lambda b: b.outputCommands.extend(_v6AOD))
