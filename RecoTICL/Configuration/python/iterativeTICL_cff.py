@@ -268,7 +268,8 @@ ticlEGammaSuperClusters = _ticlEGammaSuperClustersProducer.clone(
     scoreModel="RecoTICL/ParticleFlow/data/egammaSuperClusters/score_v3.onnx",
     minScore=0.635,
     minScoreHighEt=0.575,
-    typeScoreModel="RecoTICL/ParticleFlow/data/egammaSuperClusters/type_v3.onnx")
+    typeScoreModel="RecoTICL/ParticleFlow/data/egammaSuperClusters/type_v3.onnx",
+    regressionModel="RecoTICL/ParticleFlow/data/egammaSuperClusters/regression_v4g.onnx")
 ticl_v6.toReplaceWith(_hgcalLocalRecoTask, _hgcalLocalRecoTask.copyAndExclude([_particleFlowClusterHGCal]))
 ticl_v6.toReplaceWith(_particleFlowSuperClusteringTask,
                       _particleFlowSuperClusteringTask.copyAndExclude([_particleFlowSuperClusterHGCal]))
