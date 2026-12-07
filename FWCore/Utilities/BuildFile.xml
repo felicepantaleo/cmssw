@@ -1,3 +1,4 @@
+<use name="alpaka"/>
 <use name="boost"/>
 <use name="libuuid"/>
 <use name="tbb"/>
