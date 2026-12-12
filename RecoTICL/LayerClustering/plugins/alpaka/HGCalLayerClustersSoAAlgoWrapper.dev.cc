@@ -131,113 +131,163 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       return {sum / num, static_cast<float>(1. / std::sqrt(static_cast<double>(num)))};
     }
 
-    // Per rechit -> per layer cluster: the sum of the energies, the number of cells, the DetId of the seed, the key of
-    // the most energetic rechit and the number of rechits with a time
-    struct KernelLayerClusterEnergy {
+    // Per rechit -> per layer cluster: the number of rechits, the DetId of the seed and the key of the most energetic
+    // rechit. Integer atomics only, so the results do not depend on the order of the threads.
+    struct KernelCountHits {
       ALPAKA_FN_ACC void operator()(const Acc1D& acc,
-                                    bool isScintillator,
                                     HGCalSoARecHitsDeviceCollection::ConstView recHits,
                                     HGCalSoARecHitsExtraDeviceCollection::ConstView recHitsClustering,
                                     reco::CaloClusterDeviceCollection::View layerClusters,
-                                    uint64_t* maxEnergyKey,
-                                    uint32_t* timedHits) const {
+                                    uint32_t* hitCounts,
+                                    uint64_t* maxEnergyKey) const {
         for (auto i : uniform_elements(acc, recHits.metadata().size())) {
           const int c = recHitsClustering[i].clusterIndex();
           if (c == kInvalidCluster) {
             continue;
           }
-          alpaka::atomicAdd(acc, &layerClusters.energy()[c].energy(), recHits[i].energy());
-          alpaka::atomicAdd(acc, &layerClusters.position()[c].cells(), 1);
+          alpaka::atomicAdd(acc, &hitCounts[c], 1u);
           alpaka::atomicMax(acc, &maxEnergyKey[c], energyKey(recHits[i].energy(), i));
           if (recHitsClustering[i].isSeed() == 1) {
             layerClusters.indexes()[c].seedID() = recHits[i].detid();
           }
-          if (hasTime(isScintillator, recHits[i].timeError())) {
-            alpaka::atomicAdd(acc, &timedHits[c], 1u);
-          }
         }
       }
     };
 
-    // Per rechit -> per layer cluster: the weighted sums of the transverse positions and the sum of the weights.
-    // The scintillator rechits are weighted by their energy, the silicon rechits within 1.3 cm (1+6 cells, for all
-    // thicknesses) of the most energetic one by max(thresholdW0 + log(energy / cluster energy), 0).
-    // Also copies the time and the time weight (1 / timeError^2) of each rechit with a time to the segment of its layer
-    // cluster in times and weights, which starts at timedOffsets[c].
-    struct KernelLayerClusterPositionSums {
+    // Per rechit: its index in the segment of its layer cluster in hits, which starts at hitOffsets[c]. The order in a
+    // segment depends on the order of the threads; KernelSortHits sorts it.
+    struct KernelFillHits {
       ALPAKA_FN_ACC void operator()(const Acc1D& acc,
-                                    float thresholdW0,
-                                    float positionDeltaRho2,
-                                    bool isScintillator,
-                                    HGCalSoARecHitsDeviceCollection::ConstView recHits,
+                                    uint32_t nRecHits,
                                     HGCalSoARecHitsExtraDeviceCollection::ConstView recHitsClustering,
-                                    reco::CaloClusterDeviceCollection::View layerClusters,
-                                    float* positionWeightSum,
-                                    const uint64_t* maxEnergyKey,
-                                    const uint32_t* timedOffsets,
-                                    uint32_t* timedFilled,
-                                    float* times,
-                                    float* weights) const {
-        for (auto i : uniform_elements(acc, recHits.metadata().size())) {
+                                    const uint32_t* hitOffsets,
+                                    uint32_t* hitFilled,
+                                    uint32_t* hits) const {
+        for (auto i : uniform_elements(acc, nRecHits)) {
           const int c = recHitsClustering[i].clusterIndex();
           if (c == kInvalidCluster) {
             continue;
           }
-
-          // every rechit with a time takes part in the time, also the ones outside of the position window below
-          const float timeError = recHits[i].timeError();
-          if (hasTime(isScintillator, timeError)) {
-            const uint32_t slot = timedOffsets[c] + alpaka::atomicAdd(acc, &timedFilled[c], 1u);
-            times[slot] = recHits[i].time();
-            weights[slot] = 1.f / (timeError * timeError);
-          }
-
-          if (isScintillator) {
-            const float energy = recHits[i].energy();
-            const TransversePosition xy = etaPhiZToXY(recHits[i].dim1(), recHits[i].dim2(), recHits[i].dim3());
-            alpaka::atomicAdd(acc, &layerClusters.position()[c].x(), xy.x * energy);
-            alpaka::atomicAdd(acc, &layerClusters.position()[c].y(), xy.y * energy);
-            alpaka::atomicAdd(acc, &positionWeightSum[c], energy);
-            continue;
-          }
-
-          const uint32_t maxHit = hitOfEnergyKey(maxEnergyKey[c]);
-          const float d1 = recHits[i].dim1() - recHits[maxHit].dim1();
-          const float d2 = recHits[i].dim2() - recHits[maxHit].dim2();
-          if (std::fmaf(d1, d1, d2 * d2) > positionDeltaRho2) {
-            continue;
-          }
-          const float weight =
-              std::max(thresholdW0 + std::log(recHits[i].energy() / layerClusters.energy()[c].energy()), 0.f);
-          alpaka::atomicAdd(acc, &layerClusters.position()[c].x(), recHits[i].dim1() * weight);
-          alpaka::atomicAdd(acc, &layerClusters.position()[c].y(), recHits[i].dim2() * weight);
-          alpaka::atomicAdd(acc, &positionWeightSum[c], weight);
+          hits[hitOffsets[c] + alpaka::atomicAdd(acc, &hitFilled[c], 1u)] = i;
         }
       }
     };
 
-    // Per layer cluster: the transverse position from the weighted sums, or the one of its most energetic rechit if
-    // no rechit has a weight, z and the layer of its most energetic rechit, and the time from the times of its rechits.
-    // Also sets the columns not computed yet to the defaults of reco::CaloCluster.
-    struct KernelLayerClusterPositionAndTime {
+    // Per rechit: its index in sortedHits, so that the segment of each layer cluster is in increasing rechit order. The
+    // rank of a rechit is the number of rechits of its layer cluster with a smaller index.
+    struct KernelSortHits {
+      ALPAKA_FN_ACC void operator()(const Acc1D& acc,
+                                    uint32_t nRecHits,
+                                    HGCalSoARecHitsExtraDeviceCollection::ConstView recHitsClustering,
+                                    const uint32_t* hitOffsets,
+                                    const uint32_t* hits,
+                                    uint32_t* sortedHits) const {
+        for (auto i : uniform_elements(acc, nRecHits)) {
+          const int c = recHitsClustering[i].clusterIndex();
+          if (c == kInvalidCluster) {
+            continue;
+          }
+          const uint32_t first = hitOffsets[c];
+          const uint32_t last = hitOffsets[c + 1];
+          uint32_t rank = 0;
+          for (uint32_t k = first; k < last; ++k) {
+            rank += hits[k] < i;
+          }
+          sortedHits[first + rank] = i;
+        }
+      }
+    };
+
+    // Per layer cluster, from its rechits in increasing index order, so that the floating point sums are the same in
+    // every run: the energy, the number of cells, the transverse position, z, the layer and the time. The transverse
+    // position is the weighted mean of the scintillator rechits, weighted by their energy, or of the silicon rechits
+    // within 1.3 cm (1+6 cells, for all thicknesses) of the most energetic one, weighted by max(thresholdW0 +
+    // log(energy / cluster energy), 0). Without a weight, it is the one of the most energetic rechit. Also sets the
+    // columns not computed here to the defaults of reco::CaloCluster.
+    struct KernelLayerClusters {
       ALPAKA_FN_ACC void operator()(const Acc1D& acc,
                                     ::reco::CaloCluster::AlgoId algoId,
+                                    float thresholdW0,
+                                    float positionDeltaRho2,
                                     bool isScintillator,
                                     uint32_t nHitsTime,
                                     HGCalSoARecHitsDeviceCollection::ConstView recHits,
                                     reco::CaloClusterDeviceCollection::View layerClusters,
-                                    const float* positionWeightSum,
                                     const uint64_t* maxEnergyKey,
-                                    const uint32_t* timedOffsets,
+                                    const uint32_t* hitOffsets,
+                                    const uint32_t* hits,
                                     float* times,
                                     float* weights) const {
         for (auto c : uniform_elements(acc, layerClusters.position().metadata().size())) {
+          const uint32_t first = hitOffsets[c];
+          const uint32_t n = hitOffsets[c + 1] - first;
+          const uint32_t* segment = hits + first;
+          layerClusters.energy()[c].correctedEnergy() = -1.f;
+          layerClusters.energy()[c].correctedEnergyUncertainty() = -1.f;
+          layerClusters.indexes()[c].algoID() = algoId;
+          layerClusters.indexes()[c].flags() = 0;
+          if (n == 0) {
+            // a layer cluster without rechits has no seed, no position and no time
+            layerClusters.indexes()[c].seedID() = 0;
+            layerClusters.energy()[c].energy() = 0.f;
+            auto position = layerClusters.position()[c];
+            position.x() = 0.f;
+            position.y() = 0.f;
+            position.z() = 0.f;
+            position.layer() = 0;
+            position.cells() = 0;
+            layerClusters.timing()[c].time() = kNoTime.time;
+            layerClusters.timing()[c].timeError() = kNoTime.error;
+            continue;
+          }
+
+          float energy = 0.f;
+          for (uint32_t k = 0; k < n; ++k) {
+            energy += recHits[segment[k]].energy();
+          }
+
           const uint32_t maxHit = hitOfEnergyKey(maxEnergyKey[c]);
+          float x = 0.f;
+          float y = 0.f;
+          float weightSum = 0.f;
+          // the number of rechits with a time; their times and time weights fill the start of the segment of the layer
+          // cluster in times and weights
+          uint32_t nTimes = 0;
+          for (uint32_t k = 0; k < n; ++k) {
+            const uint32_t i = segment[k];
+            // every rechit with a time takes part in the time, also the ones outside of the position window below
+            const float timeError = recHits[i].timeError();
+            if (hasTime(isScintillator, timeError)) {
+              times[first + nTimes] = recHits[i].time();
+              weights[first + nTimes] = 1.f / (timeError * timeError);
+              ++nTimes;
+            }
+
+            if (isScintillator) {
+              const float hitEnergy = recHits[i].energy();
+              const TransversePosition xy = etaPhiZToXY(recHits[i].dim1(), recHits[i].dim2(), recHits[i].dim3());
+              x += xy.x * hitEnergy;
+              y += xy.y * hitEnergy;
+              weightSum += hitEnergy;
+              continue;
+            }
+
+            const float d1 = recHits[i].dim1() - recHits[maxHit].dim1();
+            const float d2 = recHits[i].dim2() - recHits[maxHit].dim2();
+            if (std::fmaf(d1, d1, d2 * d2) > positionDeltaRho2) {
+              continue;
+            }
+            const float weight = std::max(thresholdW0 + std::log(recHits[i].energy() / energy), 0.f);
+            x += recHits[i].dim1() * weight;
+            y += recHits[i].dim2() * weight;
+            weightSum += weight;
+          }
+
           auto position = layerClusters.position()[c];
-          if (positionWeightSum[c] > 0.f) {
-            const float invWeightSum = 1.f / positionWeightSum[c];
-            position.x() *= invWeightSum;
-            position.y() *= invWeightSum;
+          if (weightSum > 0.f) {
+            const float invWeightSum = 1.f / weightSum;
+            position.x() = x * invWeightSum;
+            position.y() = y * invWeightSum;
           } else if (isScintillator) {
             const TransversePosition xy =
                 etaPhiZToXY(recHits[maxHit].dim1(), recHits[maxHit].dim2(), recHits[maxHit].dim3());
@@ -249,17 +299,12 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           }
           position.z() = recHits[maxHit].dim3();
           position.layer() = recHits[maxHit].layer();
+          position.cells() = static_cast<int>(n);
+          layerClusters.energy()[c].energy() = energy;
 
-          const uint32_t first = timedOffsets[c];
-          const LayerClusterTime time =
-              fixSizeHighestDensity(times + first, weights + first, timedOffsets[c + 1] - first, nHitsTime);
+          const LayerClusterTime time = fixSizeHighestDensity(times + first, weights + first, nTimes, nHitsTime);
           layerClusters.timing()[c].time() = time.time;
           layerClusters.timing()[c].timeError() = time.error;
-
-          layerClusters.energy()[c].correctedEnergy() = -1.f;
-          layerClusters.energy()[c].correctedEnergyUncertainty() = -1.f;
-          layerClusters.indexes()[c].algoID() = algoId;
-          layerClusters.indexes()[c].flags() = 0;
         }
       }
     };
@@ -281,29 +326,20 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     }
     const uint32_t nRecHits = recHits.metadata().size();
 
-    auto x = make_device_view<float>(queue, layerClusters.position().x());
-    alpaka::memset(queue, x, 0x0);
-    auto y = make_device_view<float>(queue, layerClusters.position().y());
-    alpaka::memset(queue, y, 0x0);
-    auto cells = make_device_view<int>(queue, layerClusters.position().cells());
-    alpaka::memset(queue, cells, 0x0);
-    auto energy = make_device_view<float>(queue, layerClusters.energy().energy());
-    alpaka::memset(queue, energy, 0x0);
-    // per layer cluster: the sum of the position weights, and the key of the most energetic rechit (0 is below any
-    // rechit)
-    auto positionWeightSum = make_device_buffer<float[]>(queue, nLayerClusters);
-    alpaka::memset(queue, positionWeightSum, 0x0);
+    // Per layer cluster: the number of rechits, and the key of the most energetic rechit (0 is below any rechit).
+    // The rechits of layer cluster c are at [hitOffsets[c], hitOffsets[c + 1]) in hits, in the order of the threads,
+    // and in sortedHits, in increasing index order. The times and time weights of the ones with a time are at the start
+    // of the same range in times and weights.
+    auto hitCounts = make_device_buffer<uint32_t[]>(queue, nLayerClusters);
+    alpaka::memset(queue, hitCounts, 0x0);
     auto maxEnergyKey = make_device_buffer<uint64_t[]>(queue, nLayerClusters);
     alpaka::memset(queue, maxEnergyKey, 0x0);
-    // The times and time weights of the rechits with a time, grouped by layer cluster: the ones of layer cluster c are
-    // at [timedOffsets[c], timedOffsets[c + 1]). Their number is not known on the host, so times and weights are sized
-    // for all the rechits.
-    auto timedHits = make_device_buffer<uint32_t[]>(queue, nLayerClusters);
-    alpaka::memset(queue, timedHits, 0x0);
-    auto timedOffsets = make_device_buffer<uint32_t[]>(queue, nLayerClusters + 1);
-    alpaka::memset(queue, timedOffsets, 0x0);
-    auto timedFilled = make_device_buffer<uint32_t[]>(queue, nLayerClusters);
-    alpaka::memset(queue, timedFilled, 0x0);
+    auto hitOffsets = make_device_buffer<uint32_t[]>(queue, nLayerClusters + 1);
+    alpaka::memset(queue, hitOffsets, 0x0);
+    auto hitFilled = make_device_buffer<uint32_t[]>(queue, nLayerClusters);
+    alpaka::memset(queue, hitFilled, 0x0);
+    auto hits = make_device_buffer<uint32_t[]>(queue, nRecHits);
+    auto sortedHits = make_device_buffer<uint32_t[]>(queue, nRecHits);
     auto times = make_device_buffer<float[]>(queue, nRecHits);
     auto weights = make_device_buffer<float[]>(queue, nRecHits);
 
@@ -312,41 +348,43 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const auto workDivLayerClusters = make_workdiv<Acc1D>(divide_up_by(nLayerClusters, blockSize), blockSize);
     alpaka::exec<Acc1D>(queue,
                         workDivRecHits,
-                        KernelLayerClusterEnergy{},
-                        isScintillator,
+                        KernelCountHits{},
                         recHits,
                         recHitsClustering,
                         layerClusters,
-                        maxEnergyKey.data(),
-                        timedHits.data());
-    // inclusive scan of the counts, so timedOffsets[c + 1] is where the segment of layer cluster c ends
-    iterativePrefixScan<Acc1D>(queue, timedHits.data(), timedOffsets.data() + 1, nLayerClusters);
+                        hitCounts.data(),
+                        maxEnergyKey.data());
+    // inclusive scan of the counts, so hitOffsets[c + 1] is where the segment of layer cluster c ends
+    iterativePrefixScan<Acc1D>(queue, hitCounts.data(), hitOffsets.data() + 1, nLayerClusters);
     alpaka::exec<Acc1D>(queue,
                         workDivRecHits,
-                        KernelLayerClusterPositionSums{},
-                        thresholdW0,
-                        positionDeltaRho2,
-                        isScintillator,
-                        recHits,
+                        KernelFillHits{},
+                        nRecHits,
                         recHitsClustering,
-                        layerClusters,
-                        positionWeightSum.data(),
-                        maxEnergyKey.data(),
-                        timedOffsets.data(),
-                        timedFilled.data(),
-                        times.data(),
-                        weights.data());
+                        hitOffsets.data(),
+                        hitFilled.data(),
+                        hits.data());
+    alpaka::exec<Acc1D>(queue,
+                        workDivRecHits,
+                        KernelSortHits{},
+                        nRecHits,
+                        recHitsClustering,
+                        hitOffsets.data(),
+                        hits.data(),
+                        sortedHits.data());
     alpaka::exec<Acc1D>(queue,
                         workDivLayerClusters,
-                        KernelLayerClusterPositionAndTime{},
+                        KernelLayerClusters{},
                         algoId,
+                        thresholdW0,
+                        positionDeltaRho2,
                         isScintillator,
                         nHitsTime,
                         recHits,
                         layerClusters,
-                        positionWeightSum.data(),
                         maxEnergyKey.data(),
-                        timedOffsets.data(),
+                        hitOffsets.data(),
+                        sortedHits.data(),
                         times.data(),
                         weights.data());
   }
