@@ -229,35 +229,16 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       }
     };
 
-    // Per seed: its rank in point order is the index of its cluster. seedEnd is the inclusive scan of isSeed.
-    struct KernelRankSeeds {
-      ALPAKA_FN_ACC void operator()(const Acc1D& acc,
-                                    uint32_t nPoints,
-                                    const int32_t* isSeed,
-                                    const int32_t* seedEnd,
-                                    PointsDeviceCollection::ConstView points,
-                                    int32_t* rankedIndex) const {
-        for (auto p : uniform_elements(acc, nPoints)) {
-          if (isSeed[p]) {
-            rankedIndex[points[p].clusterIndex()] = seedEnd[p] - 1;
-          }
-        }
-      }
-    };
-
-    // Per point: its cluster as the rank of the seed. Per cluster: the number of points
+    // Per cluster: the number of points
     struct KernelCountClusterSizes {
       ALPAKA_FN_ACC void operator()(const Acc1D& acc,
                                     uint32_t nPoints,
-                                    const int32_t* rankedIndex,
-                                    PointsDeviceCollection::View points,
+                                    PointsDeviceCollection::ConstView points,
                                     uint32_t* clusterSizes) const {
         for (auto p : uniform_elements(acc, nPoints)) {
           const int cluster = points[p].clusterIndex();
           if (cluster != kInvalidCluster) {
-            const int32_t ranked = rankedIndex[cluster];
-            points[p].clusterIndex() = ranked;
-            alpaka::atomicAdd(acc, &clusterSizes[ranked], 1u);
+            alpaka::atomicAdd(acc, &clusterSizes[cluster], 1u);
           }
         }
       }
@@ -405,8 +386,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     clusteringPoints.set_sigma(0, std::span<const float>(pointsView.searchSigma().data(), nPoints));
     clusteringPoints.set_sigma(1, std::span<const float>(pointsView.searchSigma().data(), nPoints));
 
-    clue::Clusterer<3> algo(
-        queue, parameters.deltac, parameters.rhoc, parameters.outlierDistance, parameters.seedingDistance);
+    clue::ReproducibleClusterer<3> algo(
+        parameters.deltac, parameters.rhoc, parameters.outlierDistance, parameters.seedingDistance);
     algo.make_clusters(queue, clusteringPoints, CylinderMetric{pointsView.sigmaT().data()});
 
     // There are at most as many clusters as points: the sizes of the unused slots stay 0, below any minLayerClusters
@@ -415,29 +396,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     auto isTrackster = make_device_buffer<uint32_t[]>(queue, nPoints);
     auto tracksterEnd = make_device_buffer<uint32_t[]>(queue, nPoints);
 
-    // The clusters are numbered by their seeds in point order, so the tracksters do not depend on the order in which
-    // CLUEstering finds the seeds. clusteringPoints releases is_seed only after the queued kernels that read it.
-    const int32_t* isSeed = clusteringPoints.view().is_seed().data();
-    auto seedEnd = make_device_buffer<int32_t[]>(queue, nPoints);
-    iterativePrefixScan<Acc1D>(queue, isSeed, seedEnd.data(), nPoints);
-    auto rankedIndex = make_device_buffer<int32_t[]>(queue, nPoints);
-
+    // In the reproducible mode of CLUEstering, the index of a cluster is the rank of its seed in point order.
     const auto workDivPoints = make_workdiv<Acc1D>(divide_up_by(nPoints, blockSize), blockSize);
-    alpaka::exec<Acc1D>(queue,
-                        workDivPoints,
-                        KernelRankSeeds{},
-                        nPoints,
-                        isSeed,
-                        seedEnd.data(),
-                        points.const_view(),
-                        rankedIndex.data());
-    alpaka::exec<Acc1D>(queue,
-                        workDivPoints,
-                        KernelCountClusterSizes{},
-                        nPoints,
-                        rankedIndex.data(),
-                        points.view(),
-                        clusterSizes.data());
+    alpaka::exec<Acc1D>(
+        queue, workDivPoints, KernelCountClusterSizes{}, nPoints, points.const_view(), clusterSizes.data());
     alpaka::exec<Acc1D>(queue,
                         workDivPoints,
                         KernelSelectTracksters{},
