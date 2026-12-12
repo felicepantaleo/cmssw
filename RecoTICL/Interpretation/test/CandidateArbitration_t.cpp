@@ -304,3 +304,100 @@ TEST_CASE("removeEmptyCandidates keeps the candidates with a track or a trackste
   CHECK(candidates[0].trackPtr().isNull());
   CHECK(candidates[1].pdgId() == 211);
 }
+
+TEST_CASE("ExpectedDeposit::inverse: the momentum of a deposit, between pMin and pMax", "[CandidateArbitration]") {
+  for (const ticl::ExpectedDeposit deposit :
+       {ticl::ExpectedDeposit{0.2041f, 0.0915f, 0.f, 1.f}, ticl::ExpectedDeposit{0.67f, 0.04f, 0.f, 1.f}}) {
+    for (const float p : {1.5f, 10.f, 100.f, 1000.f, 5000.f}) {
+      const float q = deposit.inverse(deposit(p), 1.f, 6000.f);
+      CHECK_THAT(q, WithinRel(p, 1e-4f));
+      CHECK_THAT(deposit(q), WithinRel(deposit(p), 1e-4f));
+    }
+    CHECK(deposit.inverse(0.f, 1.f, 100.f) == 1.f);
+    CHECK(deposit.inverse(-5.f, 1.f, 100.f) == 1.f);
+    CHECK(deposit.inverse(deposit(1.f), 1.f, 100.f) == 1.f);
+    CHECK(deposit.inverse(deposit(200.f), 1.f, 100.f) == 100.f);
+  }
+  const ticl::ExpectedDeposit linear{0.5f, 0.f, 0.f, 1.f};
+  CHECK_THAT(linear.inverse(25.f, 1.f, 100.f), WithinRel(50.f, 1e-6f));
+}
+
+namespace {
+  const ticl::ExpectedDeposit kOfflineDeposit{0.2041f, 0.0915f, 0.f, 1.f};
+  const ticl::UnreliableTrackParameters kUnreliable{100.f, 0.15f, 0.5f, std::hypot(1.f, kPionMass)};
+
+  float depositSum(const std::vector<float> &energies) {
+    float sum = 0.f;
+    for (const float e : energies)
+      sum += kOfflineDeposit(e);
+    return sum;
+  }
+}  // namespace
+
+TEST_CASE("unreliableTrackEnergies: no change without a deficit or without an unreliable track",
+          "[CandidateArbitration]") {
+  const std::vector<ticl::ChargedOnTrackster> tracks{charged(0, 1942.f, 637.f), charged(1, 124.f, 1.5f)};
+  const std::vector<bool> eligible{true, true};
+  SECTION("the raw energy is at least the fraction of the expected deposits") {
+    const float raw = 0.5f * (kOfflineDeposit(tracks[0].energy) + kOfflineDeposit(tracks[1].energy));
+    const auto e = ticl::unreliableTrackEnergies(tracks, eligible, raw, kOfflineDeposit, kUnreliable);
+    CHECK(e[0] == tracks[0].energy);
+    CHECK(e[1] == tracks[1].energy);
+  }
+  SECTION("the momentum errors are below the minimum") {
+    const std::vector<ticl::ChargedOnTrackster> precise{charged(0, 1942.f, 90.f), charged(1, 124.f, 1.5f)};
+    const auto e = ticl::unreliableTrackEnergies(precise, eligible, 289.f, kOfflineDeposit, kUnreliable);
+    CHECK(e[0] == precise[0].energy);
+    CHECK(e[1] == precise[1].energy);
+  }
+  SECTION("the relative momentum error is below the minimum") {
+    const std::vector<ticl::ChargedOnTrackster> relative{charged(0, 1000.f, 120.f)};
+    const auto e = ticl::unreliableTrackEnergies(relative, {true}, 50.f, kOfflineDeposit, kUnreliable);
+    CHECK(e[0] == relative[0].energy);
+  }
+  SECTION("the unreliable track is not eligible") {
+    const auto e = ticl::unreliableTrackEnergies(tracks, {false, true}, 289.f, kOfflineDeposit, kUnreliable);
+    CHECK(e[0] == tracks[0].energy);
+    CHECK(e[1] == tracks[1].energy);
+  }
+  SECTION("an empty group") { CHECK(ticl::unreliableTrackEnergies({}, {}, 0.f, kOfflineDeposit, kUnreliable).empty()); }
+}
+
+TEST_CASE("unreliableTrackEnergies: the unreliable track takes the energy that balances the group",
+          "[CandidateArbitration]") {
+  const std::vector<ticl::ChargedOnTrackster> tracks{charged(0, 1942.f, 637.f), charged(1, 124.f, 1.5f)};
+  const float raw = 289.f;
+  const auto e = ticl::unreliableTrackEnergies(tracks, {true, true}, raw, kOfflineDeposit, kUnreliable);
+  CHECK(e[0] < tracks[0].energy);
+  CHECK(e[0] > kUnreliable.minEnergy);
+  CHECK(e[1] == tracks[1].energy);
+  CHECK_THAT(depositSum(e), WithinRel(raw, 1e-4f));
+  // The Jet+Track balance of the trackster then gives no neutral residual.
+  auto ts = trackster(300.f, true);
+  ts.setRawEnergy(raw);
+  std::vector<ticl::ChargedOnTrackster> corrected = tracks;
+  corrected[0].energy = e[0];
+  CHECK_FALSE(
+      ticl::neutralResidualEnergy(ticl::rawDepositBalance(ts, corrected, kOfflineDeposit, 0.f), 1.f, 0.f).has_value());
+}
+
+TEST_CASE("unreliableTrackEnergies: largest momentum error first, the floor, and the remainder to the next track",
+          "[CandidateArbitration]") {
+  const std::vector<ticl::ChargedOnTrackster> tracks{charged(0, 800.f, 300.f), charged(1, 1000.f, 400.f)};
+  const float raw = 50.f;
+  const auto e = ticl::unreliableTrackEnergies(tracks, {true, true}, raw, kOfflineDeposit, kUnreliable);
+  // The 1000 GeV track has no energy left and takes the floor; the 800 GeV track takes the remainder.
+  CHECK(e[1] == kUnreliable.minEnergy);
+  CHECK(e[0] > kUnreliable.minEnergy);
+  CHECK(e[0] < tracks[0].energy);
+  CHECK_THAT(depositSum(e), WithinRel(raw, 1e-4f));
+}
+
+TEST_CASE("unreliableTrackEnergies: a track without a trackster and without a claim takes the floor",
+          "[CandidateArbitration]") {
+  const std::vector<ticl::ChargedOnTrackster> alone{charged(0, 600.f, 200.f)};
+  const auto e = ticl::unreliableTrackEnergies(alone, {true}, 0.f, kOfflineDeposit, kUnreliable);
+  CHECK(e[0] == kUnreliable.minEnergy);
+  // The floor keeps a momentum of 1 GeV, so the candidate keeps a direction.
+  CHECK_THAT(std::sqrt(e[0] * e[0] - kPionMass * kPionMass), WithinRel(1.f, 1e-4f));
+}

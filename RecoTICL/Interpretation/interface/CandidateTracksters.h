@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include <span>
 #include <tuple>
 #include <vector>
 
@@ -57,7 +58,8 @@ namespace ticl {
   // trackster. A layer cluster that several candidates hold: with nearest, the charged candidates take it nearest
   // track first, within the track radius and their energy budget; the rest goes to the most energetic neutral
   // candidate that holds it, else to no candidate when a budget is set, else to the nearest track. impactOf(c) is the
-  // HGCAL impact of the track of candidate c; a track whose impact is not valid takes no contested layer cluster.
+  // HGCAL impact of the track of candidate c; a track whose impact is not valid takes no contested layer cluster. The
+  // budget of candidate c uses correctedMomentum[c] when it is positive, else the track momentum.
   template <typename ImpactOf>
   std::vector<std::map<unsigned int, float>> candidateLayerClusterFractions(
       const std::vector<TICLCandidate> &candidates,
@@ -67,7 +69,8 @@ namespace ticl {
       const std::vector<int> &trackMode,
       const std::vector<reco::CaloCluster> &layerClusters,
       ImpactOf &&impactOf,
-      const CandidateTrackstersParameters &par) {
+      const CandidateTrackstersParameters &par,
+      std::span<const float> correctedMomentum = {}) {
     const unsigned int nC = candidates.size();
     std::vector<std::vector<unsigned int>> holders(tracksters.size());
     std::vector<double> energySum(tracksters.size(), 0.);
@@ -138,7 +141,9 @@ namespace ticl {
       const unsigned int lc = tracksters[t].vertices()[k];
       const float f = 1.f / tracksters[t].vertex_multiplicity()[k];
       const float e = f * layerClusters[lc].energy();
-      if (capped(c) && held[c] + e > par.budgetScale * par.deposit(candidates[c].trackPtr()->p()))
+      const float p = c < correctedMomentum.size() && correctedMomentum[c] > 0.f ? correctedMomentum[c]
+                                                                                 : candidates[c].trackPtr()->p();
+      if (capped(c) && held[c] + e > par.budgetScale * par.deposit(p))
         continue;
       fractions[c][lc] += f;
       held[c] += e;

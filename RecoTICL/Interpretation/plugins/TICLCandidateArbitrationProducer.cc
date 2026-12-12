@@ -118,6 +118,13 @@ private:
   // claimDeposit_): its charged candidates keep the track kinematics, and its residual has the floor jetResidualFloor_.
   const bool jetResidualFromRawDeposit_;
   const float jetResidualFloor_;
+  // Energy of the unreliable charged hadrons with |eta| in [min, max) from the raw energy of their group: a trackster
+  // with a jet member, or a track without a trackster, with the claim tracksters of the tracks
+  // (unreliableTrackEnergies).
+  const bool correctUnreliableTracks_;
+  const UnreliableTrackParameters unreliableTrack_;
+  const float unreliableTrackMinAbsEta_;
+  const float unreliableTrackMaxAbsEta_;
   const edm::EDGetTokenT<std::vector<int>> tracksterSpecies_token_;
   const edm::EDGetTokenT<std::vector<float>> tracksterSpeciesProbabilities_token_;
   // Type probabilities of the candidates (TICLCandidate::typeProbabilities): per track (electron, muon, charged
@@ -166,6 +173,12 @@ private:
                              const std::map<int, std::vector<ChargedOnTrackster>> &chargedOnTrackster,
                              std::map<int, TracksterEnergyBalance> &balance,
                              std::vector<TICLCandidate> &candidates) const;
+  // Sets the energies of unreliableTrackEnergies on the hadrons and along their tracks on their candidates, and the new
+  // momenta in correctedMomentum. Returns true when a hadron changes.
+  bool correctUnreliableGroup(std::span<ChargedOnTrackster> charged,
+                              float rawEnergy,
+                              std::vector<TICLCandidate> &candidates,
+                              std::vector<float> &correctedMomentum) const;
 
   // Neutral residuals (neutralResidualEnergy): typed by the trackster PID or, when tracksterSpecies is not empty, by
   // its species, with the species probabilities.
@@ -207,6 +220,8 @@ private:
 
 namespace {
   constexpr unsigned int kNeutralSpecies = modelfeatures::neutralSpecies::kNOutputs;
+  // Lowest momentum [GeV] of a corrected unreliable track, so that its candidate keeps a direction.
+  constexpr float kUnreliableTrackMinMomentum = 1.f;
   // Type probabilities of a neutral candidate from its species probabilities, in the order of
   // TICLCandidate::ParticleType.
   std::array<float, 8> neutralTypeProbabilities(std::span<const float, kNeutralSpecies> species) {
@@ -282,6 +297,13 @@ TICLCandidateArbitrationProducer::TICLCandidateArbitrationProducer(const edm::Pa
       residualEnergyFraction_(ps.getParameter<float>("residualEnergyFraction")),
       jetResidualFromRawDeposit_(ps.getParameter<bool>("jetResidualFromRawDeposit")),
       jetResidualFloor_(ps.getParameter<float>("jetResidualFloor")),
+      correctUnreliableTracks_(ps.getParameter<bool>("correctUnreliableTracks")),
+      unreliableTrack_{ps.getParameter<float>("unreliableTrackMinSigmaP"),
+                       ps.getParameter<float>("unreliableTrackMinRelSigmaP"),
+                       ps.getParameter<float>("unreliableTrackMaxDepositFraction"),
+                       std::hypot(kUnreliableTrackMinMomentum, ticl::mpion)},
+      unreliableTrackMinAbsEta_(ps.getParameter<float>("unreliableTrackMinAbsEta")),
+      unreliableTrackMaxAbsEta_(ps.getParameter<float>("unreliableTrackMaxAbsEta")),
       tracksterSpecies_token_(consumes<std::vector<int>>(interpretationTag(ps, "tracksterSpecies"))),
       tracksterSpeciesProbabilities_token_(
           consumes<std::vector<float>>(interpretationTag(ps, "tracksterSpeciesProbabilities"))),
@@ -321,6 +343,15 @@ TICLCandidateArbitrationProducer::TICLCandidateArbitrationProducer(const edm::Pa
     throw cms::Exception("Configuration") << "claimTracksterMinDepositFraction must be at least 0";
   if (attachClaimTracksters_)
     trackToClaimTrackster_token_ = consumes<std::vector<int>>(interpretationTag(ps, "trackToClaimTrackster"));
+  if (correctUnreliableTracks_ &&
+      (!(unreliableTrack_.maxDepositFraction > 0.f && unreliableTrack_.maxDepositFraction <= 1.f) ||
+       !(unreliableTrack_.minSigmaP > 0.f) || !(unreliableTrack_.minRelSigmaP >= 0.f) ||
+       !(unreliableTrackMinAbsEta_ < unreliableTrackMaxAbsEta_) || !(claimDeposit_.response > 0.f) ||
+       !(claimDeposit_.logSlope >= 0.f)))
+    throw cms::Exception("Configuration")
+        << "correctUnreliableTracks requires 0 < unreliableTrackMaxDepositFraction <= 1, unreliableTrackMinSigmaP > 0, "
+           "unreliableTrackMinRelSigmaP >= 0, unreliableTrackMinAbsEta < unreliableTrackMaxAbsEta and an expected "
+           "deposit with a positive response and a slope of at least 0";
   const auto &candidateTracksters = ps.getParameter<edm::ParameterSet>("candidateTracksters");
   const auto &assignment = candidateTracksters.getParameter<std::string>("assignment");
   if (assignment != "none" && assignment != "nearest" && assignment != "energyShare")
@@ -551,6 +582,12 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
       return nullptr;
     return &tracksters[(*claimOfTrack)[iTrack]];
   };
+  auto claimRawEnergy = [&](size_t iTrack) {
+    return claimOfTrack != nullptr && (*claimOfTrack)[iTrack] >= 0 ? tracksters[(*claimOfTrack)[iTrack]].raw_energy()
+                                                                   : 0.f;
+  };
+  // Momentum of each corrected unreliable track, by candidate index (-1 or out of range: the track momentum).
+  std::vector<float> correctedMomentum;
   // The last candidate, a charged hadron, joins the energy combination of its trackster (combineChargedHadrons), or
   // takes the combined energy with its claim trackster when it has no trackster and useCombinedClaimEnergy allows it.
   auto addToEnergyCombination = [&](size_t iTrack, const reco::Track &tk, int tsIdx, bool jetMember) {
@@ -558,6 +595,12 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
     const float sigmaP = hadronicTrackMomentumErrorScale_ * tk.qoverpError() * p * p;
     const Trackster *claim = claimTracksterOf(iTrack);
     if (tsIdx < 0) {
+      if (correctUnreliableTracks_) {
+        ChargedOnTrackster alone{
+            candidates.size() - 1, std::sqrt(p * p + ticl::mpion2), sigmaP * sigmaP, jetMember, 0.f, 0.f};
+        if (correctUnreliableGroup(std::span(&alone, 1), claimRawEnergy(iTrack), candidates, correctedMomentum))
+          return;
+      }
       if (claim != nullptr) {
         const float energy =
             combinedEnergy(p, sigmaP, ticl::mpion, *claim, resolution_, energyCompatibilityNSigma_).energy;
@@ -673,6 +716,16 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
       addToEnergyCombination(iTrack, tk, tsIdx, false);
     }
   }
+  if (correctUnreliableTracks_ && jetResidualFromRawDeposit_) {
+    for (auto &[tsIdx, charged] : chargedOnTrackster) {
+      if (std::ranges::none_of(charged, &ChargedOnTrackster::jetMember))
+        continue;
+      float rawEnergy = tracksters[tsIdx].raw_energy();
+      for (auto const &c : charged)
+        rawEnergy += claimRawEnergy(candidates[c.candidate].trackPtr().key());
+      correctUnreliableGroup(charged, rawEnergy, candidates, correctedMomentum);
+    }
+  }
   combineChargedHadrons(tracksters, chargedOnTrackster, balance, candidates);
   // Empty when the interpretation stage runs without tracksterSpeciesForTracks.
   const auto &tracksterSpecies = evt.get(tracksterSpecies_token_);
@@ -739,7 +792,8 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
                                                           trackMode,
                                                           layerClusters,
                                                           impactOf,
-                                                          candidateTrackstersParameters_);
+                                                          candidateTrackstersParameters_,
+                                                          correctedMomentum);
     std::vector<int> candidateIndex;
     auto candidateTracksters =
         std::make_unique<std::vector<Trackster>>(tracksterOfFractions(fractions, candidateIndex));
@@ -784,6 +838,32 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
   evt.put(std::move(muonMap), "muons");
   evt.put(std::move(muons.trackType), "muonTrackType");
   evt.put(std::move(muons.energyBeforeMuon), "energyBeforeMuon");
+}
+
+bool TICLCandidateArbitrationProducer::correctUnreliableGroup(std::span<ChargedOnTrackster> charged,
+                                                              float rawEnergy,
+                                                              std::vector<TICLCandidate> &candidates,
+                                                              std::vector<float> &correctedMomentum) const {
+  std::vector<bool> eligible;
+  eligible.reserve(charged.size());
+  for (auto const &c : charged) {
+    const float absEta = std::abs(candidates[c.candidate].trackPtr()->eta());
+    eligible.push_back(absEta >= unreliableTrackMinAbsEta_ && absEta < unreliableTrackMaxAbsEta_);
+  }
+  const auto energies = unreliableTrackEnergies(charged, eligible, rawEnergy, claimDeposit_, unreliableTrack_);
+  bool changed = false;
+  for (std::size_t i = 0; i < charged.size(); ++i) {
+    if (energies[i] == charged[i].energy)
+      continue;
+    changed = true;
+    charged[i].energy = energies[i];
+    auto &cand = candidates[charged[i].candidate];
+    cand.setP4(p4Along(cand.trackPtr()->momentum(), energies[i], ticl::mpion));
+    if (correctedMomentum.size() <= charged[i].candidate)
+      correctedMomentum.resize(charged[i].candidate + 1, -1.f);
+    correctedMomentum[charged[i].candidate] = cand.p();
+  }
+  return changed;
 }
 
 void TICLCandidateArbitrationProducer::appendNeutralResiduals(const edm::Handle<std::vector<Trackster>> &tracksters_h,
@@ -932,6 +1012,20 @@ void TICLCandidateArbitrationProducer::fillDescriptions(edm::ConfigurationDescri
           "(candidateTracksters) of its tracks, and its charged candidates keep the track kinematics.");
   desc.add<float>("jetResidualFloor", 1.f)
       ->setComment("Min energy [GeV] of a jetResidualFromRawDeposit residual, with no fraction test.");
+  desc.add<bool>("correctUnreliableTracks", false)
+      ->setComment(
+          "An unreliable charged hadron in a group whose raw energy is below unreliableTrackMaxDepositFraction of the "
+          "expected raw deposits (candidateTracksters) of its tracks takes the energy that balances them. A group is a "
+          "trackster with a jet member (with jetResidualFromRawDeposit) or a track without a trackster, with the claim "
+          "tracksters of its tracks.");
+  desc.add<float>("unreliableTrackMinSigmaP", 100.f)
+      ->setComment("Min momentum error [GeV] of an unreliable track (hadronicTrackMomentumErrorScale applies).");
+  desc.add<float>("unreliableTrackMinRelSigmaP", 0.15f)
+      ->setComment("Min momentum error over energy of an unreliable track.");
+  desc.add<float>("unreliableTrackMaxDepositFraction", 0.5f)
+      ->setComment("Max raw energy of a group over the expected raw deposits of its tracks for a correction.");
+  desc.add<float>("unreliableTrackMinAbsEta", 1.6f)->setComment("Min |eta| of an unreliable track.");
+  desc.add<float>("unreliableTrackMaxAbsEta", 2.8f)->setComment("Max |eta| of an unreliable track (excluded).");
   desc.add<float>("trackMomentumErrorScale", 2.0f)->setComment("Scale of the track momentum error.");
   desc.add<float>("hadronicTrackMomentumErrorScale", 1.0f)
       ->setComment("Scale of the track momentum error of the charged hadrons that share a trackster.");

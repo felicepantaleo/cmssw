@@ -83,6 +83,41 @@ namespace ticl {
     return balance;
   }
 
+  std::vector<float> unreliableTrackEnergies(std::span<const ChargedOnTrackster> charged,
+                                             const std::vector<bool> &eligible,
+                                             float rawEnergy,
+                                             const ExpectedDeposit &deposit,
+                                             const UnreliableTrackParameters &parameters) {
+    std::vector<float> energies;
+    energies.reserve(charged.size());
+    float expected = 0.f;
+    for (auto const &c : charged) {
+      energies.push_back(c.energy);
+      expected += deposit(c.energy);
+    }
+    if (!(rawEnergy < parameters.maxDepositFraction * expected))
+      return energies;
+    std::vector<std::size_t> unreliable;
+    for (std::size_t i = 0; i < charged.size(); ++i) {
+      const float sigmaP = std::sqrt(charged[i].variance);
+      if (eligible[i] && sigmaP > parameters.minSigmaP && sigmaP > parameters.minRelSigmaP * charged[i].energy &&
+          charged[i].energy > parameters.minEnergy)
+        unreliable.push_back(i);
+    }
+    std::sort(unreliable.begin(), unreliable.end(), [&](std::size_t a, std::size_t b) {
+      return charged[a].variance != charged[b].variance ? charged[a].variance > charged[b].variance
+                                                        : charged[a].candidate < charged[b].candidate;
+    });
+    for (const std::size_t i : unreliable) {
+      if (!(rawEnergy < expected))
+        break;
+      const float others = expected - deposit(energies[i]);
+      energies[i] = deposit.inverse(rawEnergy - others, parameters.minEnergy, energies[i]);
+      expected = others + deposit(energies[i]);
+    }
+    return energies;
+  }
+
   std::optional<float> neutralResidualEnergy(const TracksterEnergyBalance &balance, float floor, float fraction) {
     const float residual = balance.energy - balance.given;
     if (!(residual >= std::max(floor, fraction * balance.energy)))

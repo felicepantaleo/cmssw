@@ -19,6 +19,24 @@ namespace ticl {
         return response * p;
       return (response + logSlope * std::log(p)) * p;
     }
+    // The momentum in [pMin, pMax] whose expected deposit is deposit: pMin at or below the deposit of pMin, pMax at or
+    // above the deposit of pMax. Requires response > 0, logSlope >= 0 and pMin above exp(-1 - response / logSlope),
+    // where the deposit increases with p.
+    float inverse(float deposit, float pMin, float pMax) const {
+      if (!(deposit > (*this)(pMin)))
+        return pMin;
+      if (!(deposit < (*this)(pMax)))
+        return pMax;
+      if (logSlope == 0.f)
+        return deposit / response;
+      constexpr int kBisections = 40;
+      float low = pMin, high = pMax;
+      for (int i = 0; i < kBisections; ++i) {
+        const float mid = 0.5f * (low + high);
+        ((*this)(mid) < deposit ? low : high) = mid;
+      }
+      return 0.5f * (low + high);
+    }
     bool inRecoveryBand(float energy, float deposit) const {
       return !(energy < minFraction * deposit || energy > maxFraction * deposit);
     }

@@ -329,3 +329,30 @@ TEST_CASE("copySourceProperties scales the regressed energy and copies the PID a
     REQUIRE(merged.regressed_energy() == 0.f);
   }
 }
+
+TEST_CASE("the budget of a corrected unreliable track uses its corrected momentum", "[CandidateTracksters]") {
+  Scene s;
+  // A 10 GeV track has a budget of 9.9 GeV; corrected to 2 GeV its budget is 1.3 x 1.4 = 1.8 GeV.
+  s.layerClusters = {layerCluster(9.f, 11.f, 0.f, 330.f), layerCluster(3.f, 9.f, 0.f, 330.f)};
+  s.tracksters = {trackster({0, 1}, 12.f, 13.f)};
+  s.tracks = {track(0.f, 0.f, 10.f)};
+  s.trackToTrackster = {0};
+  s.trackMode = {kChargedHadron};
+  s.addCharged(0, 0, impactAt(10.f, 0.f));
+  s.addNeutral(0);
+  auto impactOf = [&s](unsigned int c) -> const ticl::TrackImpact & { return s.impacts[c]; };
+  const std::vector<float> corrected{2.f};
+  const auto fractions = ticl::candidateLayerClusterFractions(s.candidates,
+                                                              kTracksterId,
+                                                              s.tracksters,
+                                                              s.trackToTrackster,
+                                                              s.trackMode,
+                                                              s.layerClusters,
+                                                              impactOf,
+                                                              nearestParameters(1.3f),
+                                                              corrected);
+  REQUIRE(fractionOf(fractions[0], 0) == 0.f);
+  REQUIRE(fractionOf(fractions[0], 1) == 0.f);
+  REQUIRE(fractionOf(fractions[1], 0) == 1.f);
+  REQUIRE(fractionOf(fractions[1], 1) == 1.f);
+}

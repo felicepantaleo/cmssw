@@ -86,6 +86,24 @@ namespace ticl {
                                            const ExpectedDeposit &deposit,
                                            float given);
 
+  // A charged hadron is unreliable when its momentum error is above minSigmaP [GeV] and above minRelSigmaP times its
+  // energy. A corrected energy is at least minEnergy.
+  struct UnreliableTrackParameters {
+    float minSigmaP;
+    float minRelSigmaP;
+    float maxDepositFraction;
+    float minEnergy;
+  };
+
+  // Energies of a group of charged hadrons (variance: momentum error squared). When rawEnergy is below
+  // maxDepositFraction of the expected deposits, the eligible unreliable hadrons, largest error first, take the energy
+  // in [minEnergy, energy] that balances the deposits with rawEnergy, until they balance.
+  std::vector<float> unreliableTrackEnergies(std::span<const ChargedOnTrackster> charged,
+                                             const std::vector<bool> &eligible,
+                                             float rawEnergy,
+                                             const ExpectedDeposit &deposit,
+                                             const UnreliableTrackParameters &parameters);
+
   // Total energy of a trackster that charged hadrons share: the regressed energy plus the claim energies. The
   // calibrated energy of sharedTracksterEnergy estimates the charged part only.
   float sharedTracksterTotalEnergy(const Trackster &ts, std::span<const ChargedOnTrackster> charged);

@@ -71,6 +71,8 @@ private:
                        const edm::EventSetup &es,
                        const std::vector<TICLCandidate> &candidates,
                        const edm::Handle<std::vector<Trackster>> &candidateTracksters_h) const;
+  // Momentum for the expected deposit of the track of a charged candidate (useCorrectedTrackMomentum_).
+  double depositMomentum(const TICLCandidate &c) const;
 
   const edm::EDGetTokenT<std::vector<TICLCandidate>> candidates_token_;
   const edm::EDGetTokenT<std::vector<Trackster>> candidateTracksters_token_;
@@ -89,6 +91,8 @@ private:
   const double neutralDR_;
   const double expectedDepositResponse_;
   const double expectedDepositLogSlope_;
+  // The expected deposit of a corrected unreliable track uses the candidate momentum.
+  const bool useCorrectedTrackMomentum_;
   const bool jetRegions_;
   const edm::EDGetTokenT<std::vector<std::vector<unsigned int>>> regions_token_;
   std::vector<edm::EDGetTokenT<std::vector<Trackster>>> regionMembers_tokens_;
@@ -140,6 +144,7 @@ TICLCandidateRegionalBalanceProducer::TICLCandidateRegionalBalanceProducer(const
       neutralDR_(ps.getParameter<double>("neutralDR")),
       expectedDepositResponse_(ps.getParameter<double>("expectedDepositResponse")),
       expectedDepositLogSlope_(ps.getParameter<double>("expectedDepositLogSlope")),
+      useCorrectedTrackMomentum_(ps.getParameter<bool>("useCorrectedTrackMomentum")),
       jetRegions_(!copyOnly_ && !ps.getParameter<edm::InputTag>("regions").label().empty()),
       regions_token_(jetRegions_ ? consumes<std::vector<std::vector<unsigned int>>>(
                                        instanceTag(ps, "regions", "linkedTracksterIdToInputTracksterId"))
@@ -237,7 +242,7 @@ TICLCandidateRegionalBalanceProducer::Output TICLCandidateRegionalBalanceProduce
     const int tf = finalOfTrack(c);
     if (c.charge() != 0 && jetMember(c) && !own.empty() && tf >= 0 && passing[tf]) {
       addTracksters(tf, own);
-      const double p = c.trackPtr()->p();
+      const double p = depositMomentum(c);
       regions[tf].eTrack += regionalExpectedDeposit(p, expectedDepositResponse_, expectedDepositLogSlope_);
     } else if (c.charge() == 0 && !own.empty()) {
       const int region = nearestPassingRegion(finals, passing, c.eta(), c.phi(), neutralDR_);
@@ -266,6 +271,15 @@ TICLCandidateRegionalBalanceProducer::Output TICLCandidateRegionalBalanceProduce
     out.source.push_back(-1);
   }
   return out;
+}
+
+double TICLCandidateRegionalBalanceProducer::depositMomentum(const TICLCandidate &c) const {
+  // The relative margin keeps the float rounding of the candidate four-momentum out of the test.
+  constexpr double kMinRelativeDifference = 1e-4;
+  const double pTrack = c.trackPtr()->p();
+  if (useCorrectedTrackMomentum_ && std::abs(c.pdgId()) == 211 && c.p() < (1. - kMinRelativeDifference) * pTrack)
+    return c.p();
+  return pTrack;
 }
 
 TICLCandidateRegionalBalanceProducer::Output TICLCandidateRegionalBalanceProducer::regionBalance(
@@ -336,7 +350,8 @@ TICLCandidateRegionalBalanceProducer::Output TICLCandidateRegionalBalanceProduce
       continue;
     const int j = pointRegion[side][best];
     auto const &track = *tk;
-    regions[j].eTrack += regionalExpectedDeposit(track.p(), expectedDepositResponse_, expectedDepositLogSlope_);
+    regions[j].eTrack +=
+        regionalExpectedDeposit(depositMomentum(c), expectedDepositResponse_, expectedDepositLogSlope_);
     const bool jetMember =
         tk.key() < trackMode.size() && trackMode[tk.key()] == static_cast<int>(TrackMode::kJetMember);
     if (vertexValid && jetMember && std::abs(track.dz(vertices.front().position())) < maxDz_)
@@ -446,6 +461,10 @@ void TICLCandidateRegionalBalanceProducer::fillDescriptions(edm::ConfigurationDe
       ->setComment("A neutral candidate within this dR of the barycenter of a region goes into the region.");
   desc.add<double>("expectedDepositResponse", 0.2041)
       ->setComment("Response of the expected raw deposit (response + logSlope ln p) p of a track.");
+  desc.add<bool>("useCorrectedTrackMomentum", false)
+      ->setComment(
+          "The expected deposit of a charged pion whose candidate momentum is below its track momentum uses the "
+          "candidate momentum (correctUnreliableTracks of the candidate producer).");
   desc.add<double>("expectedDepositLogSlope", 0.0915)
       ->setComment("Log slope of the expected raw deposit (response + logSlope ln p) p of a track.");
   desc.add<edm::InputTag>("regions", edm::InputTag(""))
