@@ -268,6 +268,12 @@ namespace {
     return edm::InputTag(tag.label(), instance, tag.process());
   }
 
+  // The final tracksters: the tracksters tag, or the interpretations tag when it is empty.
+  edm::InputTag trackstersTag(const edm::ParameterSet &ps) {
+    const auto &tag = ps.getParameter<edm::InputTag>("tracksters");
+    return tag.label().empty() ? ps.getParameter<edm::InputTag>("interpretations") : tag;
+  }
+
   // Throws when a map of the interpretation stage does not have the expected size or holds a trackster index out of
   // range. With allowNone, -1 is no trackster.
   void checkMap(
@@ -296,7 +302,7 @@ std::unique_ptr<TICLArbitrationModels> TICLCandidateArbitrationProducer::initial
 
 TICLCandidateArbitrationProducer::TICLCandidateArbitrationProducer(const edm::ParameterSet &ps,
                                                                    const TICLArbitrationModels *models)
-    : tracksters_token_(consumes<std::vector<Trackster>>(ps.getParameter<edm::InputTag>("interpretations"))),
+    : tracksters_token_(consumes<std::vector<Trackster>>(trackstersTag(ps))),
       trackToTrackster_token_(consumes<std::vector<int>>(interpretationTag(ps, "trackToTrackster"))),
       trackMode_token_(consumes<std::vector<int>>(interpretationTag(ps, "trackMode"))),
       neutralIdx_token_(consumes<std::vector<int>>(interpretationTag(ps, "neutralIdx"))),
@@ -1132,6 +1138,8 @@ void TICLCandidateArbitrationProducer::fillDescriptions(edm::ConfigurationDescri
   edm::ParameterSetDescription desc;
   desc.add<edm::InputTag>("interpretations", edm::InputTag("ticlTracksterInterpretations"))
       ->setComment("Final tracksters and assignment maps of TICLInterpretationProducer.");
+  desc.add<edm::InputTag>("tracksters", edm::InputTag())
+      ->setComment("Final tracksters when they are not the interpretations product, e.g. with a deferred regression.");
   desc.add<edm::InputTag>("tracks", edm::InputTag("generalTracks"));
   desc.add<edm::InputTag>("heldAssignment", edm::InputTag(""))
       ->setComment(

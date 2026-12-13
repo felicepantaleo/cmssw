@@ -40,10 +40,15 @@ namespace {
     const auto &tag = ps.getParameter<edm::InputTag>("interpretations");
     return edm::InputTag(tag.label(), instance, tag.process());
   }
+  // The final tracksters: the tracksters tag, or the interpretations tag when it is empty.
+  edm::InputTag trackstersTag(const edm::ParameterSet &ps) {
+    const auto &tag = ps.getParameter<edm::InputTag>("tracksters");
+    return tag.label().empty() ? ps.getParameter<edm::InputTag>("interpretations") : tag;
+  }
 }  // namespace
 
 TICLEGammaTrackstersProducer::TICLEGammaTrackstersProducer(const edm::ParameterSet &ps)
-    : tracksters_token_(consumes(ps.getParameter<edm::InputTag>("interpretations"))),
+    : tracksters_token_(consumes(trackstersTag(ps))),
       trackToTrackster_token_(consumes(interpretationTag(ps, "trackToTrackster"))),
       trackMode_token_(consumes(interpretationTag(ps, "trackMode"))),
       neutralIdx_token_(consumes(interpretationTag(ps, "neutralIdx"))),
@@ -76,6 +81,8 @@ void TICLEGammaTrackstersProducer::fillDescriptions(edm::ConfigurationDescriptio
   edm::ParameterSetDescription desc;
   desc.add<edm::InputTag>("interpretations", edm::InputTag("ticlTracksterInterpretations"))
       ->setComment("Final tracksters of the interpretation stage; its maps are the instances of the same label.");
+  desc.add<edm::InputTag>("tracksters", edm::InputTag())
+      ->setComment("Final tracksters when they are not the interpretations product, e.g. with a deferred regression.");
   desc.add<std::vector<int>>("neutralPdgs", {22, 111})
       ->setComment("Pdg ids of the neutral types that are selected, in addition to the electrons.");
   descriptions.add("ticlEGammaTrackstersProducer", desc);

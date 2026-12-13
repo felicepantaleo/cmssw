@@ -14,3 +14,15 @@
   <use name="pytorch-rocm" for="alpaka/rocm"/>
   <flags ALPAKA_BACKENDS="1"/>
 </bin>
+<bin name="testPFNEnergyTorch" file="alpaka/testPFNEnergyTorch.dev.cc">
+  <use name="alpaka"/>
+  <use name="catch2"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/Utilities"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="onnxruntime"/>
+  <use name="PhysicsTools/PyTorchAlpaka"/>
+  <use name="pytorch-cuda" for="alpaka/cuda"/>
+  <use name="pytorch-rocm" for="alpaka/rocm"/>
+  <flags ALPAKA_BACKENDS="1"/>
+</bin>

@@ -36,7 +36,11 @@
   <use name="Geometry/Records"/>
   <use name="HeterogeneousCore/AlpakaCore"/>
   <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="PhysicsTools/ONNXRuntime"/>
   <use name="PhysicsTools/PyTorchAlpaka"/>
+  <use name="RecoLocalCalo/HGCalRecAlgos"/>
+  <use name="RecoTICL/Inference"/>
   <flags ALPAKA_BACKENDS="1"/>
   <flags EDM_PLUGIN="1"/>
 </library>

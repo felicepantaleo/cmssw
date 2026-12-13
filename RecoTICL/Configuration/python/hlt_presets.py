@@ -244,7 +244,82 @@ def use_v6(process):
                 _replace_input_label(module, target.candidate_label, target.interpretations_label)
     _use_v6_claim_from_device(process, target)
     _use_v6_egamma(process, target)
+    _use_v6_deferred_regression(process, target)
     return process
+
+
+# The modules that read the final tracksters from their "tracksters" parameter, when it is set.
+_FINAL_TRACKSTER_READERS = ("TICLCandidateArbitrationProducer", "TICLEGammaTrackstersProducer")
+
+
+def _use_v6_deferred_regression(process, target):
+    """The energy regression of the final tracksters runs in TracksterPFNRegressionProducer, on the device of the menu:
+    the interpretation stage gives the regression rows, and every reader of the final tracksters reads the tracksters
+    of the regression module."""
+    label = target.interpretations_label
+    interpretations = getattr(process, label)
+    if interpretations.inferenceAlgo.value() != "TracksterInferenceByPFN" or not interpretations.pidInferenceAlgo.value():
+        return
+    from RecoTICL.Inference.tracksterPFNRegressionProducer_cfi import tracksterPFNRegressionProducer
+    pfn = interpretations.pluginInferenceAlgoTracksterInferenceByPFN
+    regression_label = label + "Regression"
+    interpretations.deferRegression = True
+    setattr(process, regression_label, tracksterPFNRegressionProducer.clone(
+        tracksters=label,
+        regressionRows=label + ":regressionRows",
+        layerClusters=interpretations.layer_clusters,
+        onnxModel=cms.FileInPath(pfn.onnxEnergyModelPath.value()),
+        energyThreshold=float(pfn.eid_min_cluster_energy.value()),
+        nLayers=pfn.eid_n_layers.value(),
+        nClusters=pfn.eid_n_clusters.value()))
+    regression = getattr(process, regression_label)
+    for container in _containers(process):
+        try:
+            index = container.index(interpretations)
+        except ValueError:
+            continue
+        container.insert(index + 1, regression)
+    for modules in (process.producers_(), process.filters_(), process.analyzers_()):
+        for module_label, module in modules.items():
+            if module_label in (label, regression_label):
+                continue
+            if module.type_() in _FINAL_TRACKSTER_READERS:
+                if module.interpretations.getModuleLabel() == label:
+                    module.tracksters = cms.InputTag(regression_label)
+            else:
+                _replace_final_tracksters(module, label, regression_label)
+    for output in process.outputModules_().values():
+        commands = output.outputCommands
+        if "keep *_%s_*_*" % label in commands:
+            commands.append("keep *_%s_*_*" % regression_label)
+    for content in (getattr(process, name) for name in process.psets_() if name.endswith("EventContent")):
+        commands = getattr(content, "outputCommands", None)
+        if commands is not None and "keep *_%s_*_*" % label in commands:
+            commands.append("keep *_%s_*_*" % regression_label)
+
+
+def _replace_final_tracksters(pset, old, new):
+    """Replaces the InputTags of the product without instance of module old, the final tracksters. An
+    "interpretations" parameter names the maps of the interpretation stage and is kept."""
+    for name in pset.parameterNames_():
+        if name == "interpretations":
+            continue
+        value = getattr(pset, name)
+        if isinstance(value, cms.InputTag):
+            if value.getModuleLabel() == old and not value.getProductInstanceLabel():
+                value.setModuleLabel(new)
+        elif isinstance(value, cms.VInputTag):
+            for i, tag in enumerate(value):
+                if isinstance(tag, cms.InputTag):
+                    if tag.getModuleLabel() == old and not tag.getProductInstanceLabel():
+                        tag.setModuleLabel(new)
+                elif tag == old:
+                    value[i] = new
+        elif isinstance(value, cms.PSet):
+            _replace_final_tracksters(value, old, new)
+        elif isinstance(value, cms.VPSet):
+            for item in value:
+                _replace_final_tracksters(item, old, new)
 
 
 def _use_v6_claim_from_device(process, target):
