@@ -28,6 +28,8 @@
 #include "DataFormats/HGCalReco/interface/Common.h"
 #include "DataFormats/HGCalReco/interface/MtdHostCollection.h"
 #include "DataFormats/HGCalReco/interface/Trackster.h"
+#include "DataFormats/Math/interface/approx_atan2.h"
+#include "DataFormats/Math/interface/approx_log.h"
 #include "DataFormats/Math/interface/deltaPhi.h"
 #include "DataFormats/Math/interface/deltaR.h"
 #include "DataFormats/MuonReco/interface/Muon.h"
@@ -74,6 +76,22 @@
 using namespace ticl;
 
 namespace {
+  // floor(|eta| / bin) and floor((phi + pi) / bin) of the float values of CaloCluster::eta() and CaloCluster::phi().
+  // Polynomial approximations give the bins: their error is below 1e-4 bins for bin = 0.05. A value within kGuard bins
+  // of an edge, or not finite, takes the exact path.
+  std::array<int, 2> angleBins(const reco::CaloCluster &lc, float bin) {
+    constexpr float kGuard = 1e-3f;
+    const float x = static_cast<float>(lc.x()), y = static_cast<float>(lc.y());
+    const float zOverRho = std::abs(static_cast<float>(lc.z())) / std::sqrt(x * x + y * y);
+    const float eta = unsafe_logf<7>(zOverRho + std::sqrt(zOverRho * zOverRho + 1.f)) / bin;
+    const float phi = (unsafe_atan2f<11>(y, x) + static_cast<float>(M_PI)) / bin;
+    if (!std::isfinite(eta) || !std::isfinite(phi) || std::abs(eta - std::nearbyint(eta)) < kGuard ||
+        std::abs(phi - std::nearbyint(phi)) < kGuard)
+      return {static_cast<int>(std::floor(std::abs(static_cast<float>(lc.eta())) / bin)),
+              static_cast<int>(std::floor((static_cast<float>(lc.phi()) + static_cast<float>(M_PI)) / bin))};
+    return {static_cast<int>(std::floor(eta)), static_cast<int>(std::floor(phi))};
+  }
+
   // A network with input "features" (rows x nFeatures) and one output, the logits (rows x nClasses). A non-finite
   // feature enters as 0; a non-finite logit throws.
   class ArbitrationModel {
@@ -1078,8 +1096,6 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
   // binned[binStart[b]] to binned[binStart[b + 1] - 1], in pool order, with the fields that the search reads.
   constexpr float kBin = 0.05f;
   const int nPhi = static_cast<int>(std::ceil(2.f * static_cast<float>(M_PI) / kBin));
-  auto etaBin = [](float eta) { return static_cast<int>(std::floor(std::abs(eta) / kBin)); };
-  auto phiBin = [](float phi) { return static_cast<int>(std::floor((phi + static_cast<float>(M_PI)) / kBin)); };
   struct PoolCluster {
     math::XYZPoint position;
     float absZ;
@@ -1089,9 +1105,9 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
   std::vector<int> etaBinOf(pool.size()), phiBinOf(pool.size());
   int nEta = 1;
   for (std::size_t k = 0; k < pool.size(); ++k) {
-    const auto &lc = layerClusters[pool[k]];
-    etaBinOf[k] = etaBin(lc.eta());
-    phiBinOf[k] = phiBin(lc.phi());
+    const auto bins = angleBins(layerClusters[pool[k]], kBin);
+    etaBinOf[k] = bins[0];
+    phiBinOf[k] = bins[1];
     nEta = std::max(nEta, etaBinOf[k] + 1);
   }
   auto bin = [&](int side, int ie, int ip) { return (side * nEta + ie) * nPhi + ip; };
