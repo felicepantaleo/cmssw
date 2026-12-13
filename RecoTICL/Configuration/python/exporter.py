@@ -19,6 +19,10 @@ def render_cff(assembled):
         blocks.append("# the ONNX Runtime based algorithms require the ONNXService")
         blocks.append("from PhysicsTools.ONNXRuntime.ONNXService_cfi import ONNXService")
         blocks.append("")
+    if assembled.uses_torch():
+        blocks.append("# the TorchScript based algorithms require the PyTorchService")
+        blocks.append("from PhysicsTools.PyTorch.PyTorchService_cfi import PyTorchService")
+        blocks.append("")
     for label in sorted(assembled.modules):
         blocks.append("%s = %s" % (label, assembled.modules[label].dumpPython()))
     blocks.append("")

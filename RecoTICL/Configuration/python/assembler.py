@@ -108,6 +108,10 @@ class Assembled:
         """True if any module runs an ONNX Runtime model, and requires the ONNXService."""
         return any(_uses_onnx(mod) for mod in self.modules.values())
 
+    def uses_torch(self):
+        """True if any module runs a TorchScript model, and requires the PyTorchService."""
+        return any(mod.type_() in _TORCH_TYPES for mod in self.modules.values())
+
     def add_to_process(self, process):
         for label, mod in self.modules.items():
             setattr(process, label, mod)
@@ -115,7 +119,13 @@ class Assembled:
             setattr(process, name, group)
         if self.uses_onnx():
             process.load("PhysicsTools.ONNXRuntime.ONNXService_cfi")
+        if self.uses_torch():
+            process.load("PhysicsTools.PyTorch.PyTorchService_cfi")
         return process
+
+
+# module types that run a TorchScript model
+_TORCH_TYPES = {"TracksterShowerShapeInferenceProducer@alpaka", "SuperclusteringDNNProducer@alpaka"}
 
 
 def _uses_onnx(mod):
