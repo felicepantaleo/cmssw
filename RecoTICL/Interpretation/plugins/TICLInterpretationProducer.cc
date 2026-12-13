@@ -77,8 +77,9 @@ using namespace ticl;
 
 namespace {
   // floor(|eta| / bin) and floor((phi + pi) / bin) of the float values of CaloCluster::eta() and CaloCluster::phi().
-  // Polynomial approximations give the bins: their error is below 1e-4 bins for bin = 0.05. A value within kGuard bins
-  // of an edge, or not finite, takes the exact path.
+  // Polynomial approximations give the bins: unsafe_atan2f<11> and unsafe_logf<7> are accurate to 19 and 21 bits
+  // (approx_atan2.h, approx_log.h), below 1e-4 bins for bin = 0.05. A value within kGuard bins of an edge, or not
+  // finite, takes the exact path.
   std::array<int, 2> angleBins(const reco::CaloCluster &lc, float bin) {
     constexpr float kGuard = 1e-3f;
     const float x = static_cast<float>(lc.x()), y = static_cast<float>(lc.y());
