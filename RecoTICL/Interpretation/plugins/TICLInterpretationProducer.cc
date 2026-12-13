@@ -6,6 +6,8 @@
 // layer-cluster overlap; the charged hadrons claim the layer clusters along their tracks. The products are the final
 // tracksters and the per-track assignment maps that TICLCandidateArbitrationProducer reads.
 
+#include "DataFormats/HGCalReco/interface/TracksterHostCollection.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -40,6 +42,7 @@
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
 #include "FWCore/ParameterSet/interface/PluginDescription.h"
 #include "FWCore/Utilities/interface/ESGetToken.h"
+#include "FWCore/Utilities/interface/EDMException.h"
 #include "FWCore/Utilities/interface/Exception.h"
 #include "Geometry/CommonTopologies/interface/GeomDet.h"
 #include "Geometry/HGCalCommonData/interface/HGCalDDDConstants.h"
@@ -348,6 +351,9 @@ private:
   std::vector<edm::EDGetTokenT<std::vector<Trackster>>> egamma_tracksters_tokens_;
   // Tracksters whose layer clusters outside the input tracksters join the track-claim pool.
   std::vector<edm::EDGetTokenT<std::vector<Trackster>>> claimUnlinkedTracksters_tokens_;
+  // Device tracksters (host copy) whose layer clusters outside the input tracksters join the pool after those of
+  // claimUnlinkedTracksters.
+  std::vector<edm::EDGetTokenT<ticl::TracksterHostCollection>> claimUnlinkedTrackstersSoA_tokens_;
   // Member tracksters of the jet regions, as indices in the input of the region producer; empty tag: no jet regions.
   edm::EDGetTokenT<std::vector<std::vector<unsigned int>>> jetRegions_token_;
   const edm::EDGetTokenT<std::vector<reco::CaloCluster>> clusters_token_;
@@ -517,6 +523,8 @@ TICLInterpretationProducer::TICLInterpretationProducer(const edm::ParameterSet &
     egamma_tracksters_tokens_.emplace_back(consumes<std::vector<Trackster>>(tag));
   for (auto const &tag : ps.getParameter<std::vector<edm::InputTag>>("claimUnlinkedTracksters"))
     claimUnlinkedTracksters_tokens_.emplace_back(consumes<std::vector<Trackster>>(tag));
+  for (auto const &tag : ps.getParameter<std::vector<edm::InputTag>>("claimUnlinkedTrackstersSoA"))
+    claimUnlinkedTrackstersSoA_tokens_.emplace_back(consumes<ticl::TracksterHostCollection>(tag));
   if (const auto &tag = ps.getParameter<edm::InputTag>("jetRegionTracksters"); !tag.label().empty()) {
     if (tracksters_tokens_.size() != 1)
       throw cms::Exception("Configuration")
@@ -1552,7 +1560,7 @@ TICLInterpretationProducer::ClaimPool TICLInterpretationProducer::claimPool(
     for (auto v : claim.leftovers[k].vertices())
       addToPool(v);
   }
-  if (!claimUnlinkedTracksters_tokens_.empty()) {
+  if (!claimUnlinkedTracksters_tokens_.empty() || !claimUnlinkedTrackstersSoA_tokens_.empty()) {
     std::vector<bool> inInput(layerClusters.size(), false);
     for (unsigned int j = 0; j < tracksters.size(); ++j)
       for (auto v : tracksters[j].vertices())
@@ -1562,6 +1570,23 @@ TICLInterpretationProducer::ClaimPool TICLInterpretationProducer::claimPool(
         for (auto v : ts.vertices())
           if (!inInput[v])
             addToPool(v);
+    // The layer clusters of each device trackster in ascending order, as in its host trackster.
+    std::vector<unsigned int> members;
+    for (auto const &token : claimUnlinkedTrackstersSoA_tokens_) {
+      const auto vertices = evt.get(token).const_view().vertices();
+      for (int i = 0; i < vertices.keys(); ++i) {
+        members.assign(vertices[i].begin(), vertices[i].end());
+        std::ranges::sort(members);
+        for (auto v : members) {
+          if (v >= layerClusters.size())
+            throw edm::Exception(edm::errors::LogicError)
+                << "TICLInterpretationProducer: a trackster of claimUnlinkedTrackstersSoA uses layer cluster " << v
+                << " of " << layerClusters.size() << ".";
+          if (!inInput[v])
+            addToPool(v);
+        }
+      }
+    }
   }
   if (claimUnclusteredMinEnergy_ > 0.f) {
     std::vector<bool> inTrackster(layerClusters.size(), false);
@@ -1755,6 +1780,10 @@ void TICLInterpretationProducer::fillDescriptions(edm::ConfigurationDescriptions
       ->setComment(
           "Tracksters whose layer clusters outside the input tracksters join the track-claim pool: the linking "
           "inputs, so that a group the linking does not emit stays available to the tracks.");
+  desc.add<std::vector<edm::InputTag>>("claimUnlinkedTrackstersSoA", {})
+      ->setComment(
+          "Device tracksters (host copy) whose layer clusters outside the input tracksters join the track-claim pool "
+          "after those of claimUnlinkedTracksters.");
   desc.add<edm::InputTag>("jetRegionTracksters", edm::InputTag())
       ->setComment(
           "Jet regions (a TracksterLinksProducer with the CLUEstering2D linking whose first input is the only "

@@ -242,6 +242,21 @@ def use_v6(process):
             _replace_input_label(module, "hltTiclTrackstersCLUE3DHigh", target.trackster_label("CLUEstering"))
             if label != target.pf_label:
                 _replace_input_label(module, target.candidate_label, target.interpretations_label)
+    _use_v6_claim_from_device(process, target)
     _use_v6_egamma(process, target)
     return process
 
+
+def _use_v6_claim_from_device(process, target):
+    """The track claim reads the recovery layer clusters from the device tracksters, and the menu runs no host
+    recovery tracksters: the claim is their only reader. The pool order stays the same, because the recovery
+    tracksters are the last claim input."""
+    interpretations = getattr(process, target.interpretations_label)
+    host = target.trackster_label("Recovery")
+    claim = [tag.getModuleLabel() if isinstance(tag, cms.InputTag) else str(tag).split(":")[0]
+             for tag in interpretations.claimUnlinkedTracksters]
+    if not claim or claim[-1] != host or not hasattr(process, host):
+        return
+    interpretations.claimUnlinkedTracksters = cms.VInputTag(*claim[:-1])
+    interpretations.claimUnlinkedTrackstersSoA = cms.VInputTag(getattr(process, host).src)
+    delattr(process, host)
