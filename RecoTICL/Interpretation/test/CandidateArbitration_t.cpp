@@ -401,3 +401,12 @@ TEST_CASE("unreliableTrackEnergies: a track without a trackster and without a cl
   // The floor keeps a momentum of 1 GeV, so the candidate keeps a direction.
   CHECK_THAT(std::sqrt(e[0] * e[0] - kPionMass * kPionMass), WithinRel(1.f, 1e-4f));
 }
+
+TEST_CASE("unreliableTrackEnergies: the floor when the deposits of the other tracks are at least the raw energy",
+          "[CandidateArbitration]") {
+  const std::vector<ticl::ChargedOnTrackster> tracks{charged(0, 200.f, 5.f), charged(1, 1000.f, 400.f)};
+  const float raw = kOfflineDeposit(200.f);
+  const auto e = ticl::unreliableTrackEnergies(tracks, {true, true}, raw, kOfflineDeposit, kUnreliable);
+  CHECK(e[0] == tracks[0].energy);
+  CHECK(e[1] == kUnreliable.minEnergy);
+}

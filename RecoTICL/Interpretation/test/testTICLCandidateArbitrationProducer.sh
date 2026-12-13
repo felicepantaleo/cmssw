@@ -13,3 +13,4 @@ mustThrow claimEnergyWithoutClaims "useClaimTracksterEnergy requires attachClaim
 mustThrow negativeDepositFraction "claimTracksterMinDepositFraction must be at least 0"
 mustThrow badAssignment "candidateTracksters.assignment must be none, nearest or energyShare"
 mustThrow photonScoreWithoutProducts "photonMinScore > 0 needs eGammaScore and eGammaTracksters"
+mustThrow unreliableTrackZeroFraction "correctUnreliableTracks requires 0 < unreliableTrackMaxDepositFraction <= 1"

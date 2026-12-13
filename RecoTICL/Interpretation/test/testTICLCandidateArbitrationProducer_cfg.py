@@ -15,6 +15,7 @@ _bad = {
     "negativeDepositFraction": dict(claimTracksterMinDepositFraction=-0.1),
     "badAssignment": dict(candidateTracksters=dict(assignment="nearestTrack")),
     "photonScoreWithoutProducts": dict(photonMinScore=0.35),
+    "unreliableTrackZeroFraction": dict(correctUnreliableTracks=True, unreliableTrackMaxDepositFraction=0.),
 }
 _args = [a for a in sys.argv if a in _bad]
 if _args:
@@ -29,6 +30,7 @@ else:
         "arbitrationPhotonScore": _arbitration.clone(photonMinScore=0.35,
                                                      eGammaScore=cms.InputTag("ticlEGammaSuperClusters", "tracksterScore"),
                                                      eGammaTracksters="ticlEGammaTracksters"),
+        "arbitrationUnreliableTracks": _arbitration.clone(correctUnreliableTracks=True, jetResidualFromRawDeposit=True),
     }
 process.p = cms.Path()
 for label, module in modules.items():
