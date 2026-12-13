@@ -47,6 +47,8 @@ namespace ticl {
 
     // Windows, trackster axes and footprints of the current event.
     void fillEventCache(const Inputs &input);
+    // The window lists of the selected tracks and of the tracksters, from windows_ and tracksterAxes_.
+    void fillWindows(std::size_t nTracks);
     void makeRecoveryOpinions(const Inputs &input,
                               std::vector<Trackster> &hypothesisTracksters,
                               std::vector<Hypothesis> &hypotheses) const;
@@ -81,6 +83,11 @@ namespace ticl {
     std::vector<unsigned> selectedTracks_;
     std::vector<TrackWindow> windows_;
     std::vector<TracksterAxis> tracksterAxes_;
+    // The tracksters in the window of each selected track, in increasing index:
+    // windowTracksters_[windowStart_[iTrack]] to windowTracksters_[windowStart_[iTrack + 1] - 1]; and the selected tracks
+    // whose window holds each trackster, in increasing index, in the same layout.
+    std::vector<unsigned> windowStart_, windowTracksters_;
+    std::vector<unsigned> tracksterTrackStart_, tracksterTracks_;
     std::vector<std::vector<unsigned>> footprints_;
     std::vector<float> footprintEnergies_;
   };

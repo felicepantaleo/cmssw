@@ -45,6 +45,46 @@ bool JetInterpretationAlgo::inTrackWindow(size_t iTrack, unsigned iTs) const {
          reco::deltaR(t.eta, t.phi, w.eta, w.phi) < delta_tk_ts_;
 }
 
+void JetInterpretationAlgo::fillWindows(std::size_t nTracks) {
+  // Candidates from the tracksters sorted in eta, in a range wider than the eta test of inTrackWindow; inTrackWindow
+  // selects among them.
+  constexpr float kSearchMargin = 1.01f;
+  std::vector<std::pair<float, unsigned>> byEta;
+  byEta.reserve(tracksterAxes_.size());
+  for (unsigned iTs = 0; iTs < tracksterAxes_.size(); ++iTs)
+    if (std::isfinite(tracksterAxes_[iTs].eta))
+      byEta.emplace_back(tracksterAxes_[iTs].eta, iTs);
+  std::sort(byEta.begin(), byEta.end());
+  windowStart_.assign(nTracks + 1, 0);
+  windowTracksters_.clear();
+  for (const unsigned iTrack : selectedTracks_) {
+    windowStart_[iTrack] = static_cast<unsigned>(windowTracksters_.size());
+    const float eta = windows_[iTrack].eta;
+    const float half = kSearchMargin * delta_tk_ts_;
+    auto it =
+        std::lower_bound(byEta.begin(), byEta.end(), eta - half, [](auto const &a, float v) { return a.first < v; });
+    const auto first = windowTracksters_.size();
+    for (; it != byEta.end() && !(eta + half < it->first); ++it)
+      if (inTrackWindow(iTrack, it->second))
+        windowTracksters_.push_back(it->second);
+    std::sort(windowTracksters_.begin() + first, windowTracksters_.end());
+    windowStart_[iTrack + 1] = static_cast<unsigned>(windowTracksters_.size());
+  }
+  // A track that is not selected has an empty window.
+  for (std::size_t iTrack = 1; iTrack <= nTracks; ++iTrack)
+    windowStart_[iTrack] = std::max(windowStart_[iTrack], windowStart_[iTrack - 1]);
+  tracksterTrackStart_.assign(tracksterAxes_.size() + 1, 0);
+  for (const unsigned iTs : windowTracksters_)
+    ++tracksterTrackStart_[iTs + 1];
+  for (std::size_t iTs = 1; iTs < tracksterTrackStart_.size(); ++iTs)
+    tracksterTrackStart_[iTs] += tracksterTrackStart_[iTs - 1];
+  tracksterTracks_.resize(windowTracksters_.size());
+  std::vector<unsigned> next(tracksterTrackStart_.begin(), tracksterTrackStart_.end() - 1);
+  for (const unsigned iTrack : selectedTracks_)
+    for (unsigned k = windowStart_[iTrack]; k < windowStart_[iTrack + 1]; ++k)
+      tracksterTracks_[next[windowTracksters_[k]]++] = iTrack;
+}
+
 void JetInterpretationAlgo::fillEventCache(const Inputs &input) {
   const auto &tracks = *input.tracksHandle;
   const auto &maskTracks = input.maskedTracks;
@@ -72,6 +112,7 @@ void JetInterpretationAlgo::fillEventCache(const Inputs &input) {
     const auto &bary = tracksters[iTs].barycenter();
     tracksterAxes_[iTs] = {bary.eta(), bary.phi(), bary.z()};
   }
+  fillWindows(tracks.size());
   footprints_.assign(tracks.size(), {});
   footprintEnergies_.assign(tracks.size(), 0.f);
   for (const unsigned iTrack : selectedTracks_)
@@ -93,11 +134,10 @@ void JetInterpretationAlgo::makeOpinions(const Inputs &input,
       continue;
     std::vector<int> inTracks;
     float sumP = 0.f;
-    for (const unsigned iTrack : selectedTracks_) {
-      if (inTrackWindow(iTrack, iTs)) {
-        inTracks.push_back(static_cast<int>(iTrack));
-        sumP += tracks[iTrack].p();
-      }
+    for (unsigned k = tracksterTrackStart_[iTs]; k < tracksterTrackStart_[iTs + 1]; ++k) {
+      const unsigned iTrack = tracksterTracks_[k];
+      inTracks.push_back(static_cast<int>(iTrack));
+      sumP += tracks[iTrack].p();
     }
     if (inTracks.size() < 2)
       continue;
@@ -142,8 +182,9 @@ void JetInterpretationAlgo::makeRegionOpinions(const Inputs &input,
   for (const unsigned iTrack : selectedTracks_) {
     trackP[iTrack] = tracks[iTrack].p();
     float best = delta_tk_ts_;
-    for (unsigned iTs = 0; iTs < tracksters.size(); ++iTs) {
-      if (memberRegion[iTs] < 0 || !inTrackWindow(iTrack, iTs))
+    for (unsigned k = windowStart_[iTrack]; k < windowStart_[iTrack + 1]; ++k) {
+      const unsigned iTs = windowTracksters_[k];
+      if (memberRegion[iTs] < 0)
         continue;
       const auto &w = windows_[iTrack];
       const auto &t = tracksterAxes_[iTs];
@@ -210,9 +251,8 @@ std::vector<unsigned> JetInterpretationAlgo::footprint(const Inputs &input, size
   // Nearest first. Skip a trackster that takes the sum above recoveryMaxDepositFraction times the expected deposit. Stop
   // at the expected deposit.
   std::vector<std::pair<float, unsigned>> byDistance;
-  for (unsigned iTs = 0; iTs < tracksters.size(); ++iTs) {
-    if (!inTrackWindow(iTrack, iTs))
-      continue;
+  for (unsigned k = windowStart_[iTrack]; k < windowStart_[iTrack + 1]; ++k) {
+    const unsigned iTs = windowTracksters_[k];
     const float dist = trackDistance(input, tk, iTrack, tracksters[iTs].barycenter());
     if (dist < recovery_max_distance_)
       byDistance.emplace_back(dist, iTs);
