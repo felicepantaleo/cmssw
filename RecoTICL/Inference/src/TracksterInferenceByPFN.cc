@@ -53,6 +53,9 @@ namespace ticl {
       return;
     }
 
+    const bool runPID = doPID_ != 0 && onnxPIDSession_ != nullptr;
+    const bool runRegression = doRegression_ != 0 && onnxEnergySession_ != nullptr && !output_en_.empty();
+
     std::vector<int> indices;
     indices.reserve(tracksters.size());
 
@@ -68,8 +71,14 @@ namespace ticl {
         continue;
       }
 
-      tracksters[i].setRegressedEnergy(0.f);
       tracksters[i].zeroProbabilities();
+      // The regressed energy of a trackster at or below eid_min_cluster_energy is its raw energy: without the PID,
+      // it needs no model.
+      if (!runPID && runRegression && !(tracksters[i].raw_energy() > eidMinClusterEnergy_)) {
+        tracksters[i].setRegressedEnergy(tracksters[i].raw_energy());
+        continue;
+      }
+      tracksters[i].setRegressedEnergy(0.f);
       indices.push_back(i);
     }
 
