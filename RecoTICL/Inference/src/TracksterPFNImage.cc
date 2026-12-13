@@ -1,4 +1,5 @@
 #include "RecoTICL/Inference/interface/TracksterPFNImage.h"
+#include "RecoTICL/Common/interface/LayerClusterHit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,7 +32,7 @@ namespace ticl {
       auto const& cl = layerClusters_[v];
       auto& features = clusterFeatures_[v];
       if (features.layer == ClusterFeatures::kNotComputed)
-        features.layer = tools_.getLayerWithOffset(cl.hitsAndFractions()[0].first) - 1;
+        features.layer = tools_.getLayerWithOffset(layerClusterHit(cl)) - 1;
 
       const int j = features.layer;
       if (j < 0 || j >= nLayers_)

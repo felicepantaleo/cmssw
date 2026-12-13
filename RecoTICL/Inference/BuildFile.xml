@@ -11,6 +11,7 @@
 <use name="PhysicsTools/PyTorchAlpaka"/>
 <use name="PhysicsTools/PyTorch"/>
 <use name="RecoLocalCalo/HGCalRecAlgos"/>
+<use name="RecoTICL/Common"/>
 <use name="alpaka"/>
 <use name="eigen"/>
 <use name="xtd"/>

@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "DataFormats/Math/interface/deltaR.h"
+#include "RecoTICL/Common/interface/LayerClusterHit.h"
 #include "RecoTICL/Inference/interface/TracksterLayerClusterProfile.h"
 
 namespace ticl {
@@ -51,7 +52,7 @@ namespace ticl {
   const char* TracksterPointCloud::globalFeatureName(unsigned int i) { return kGlobalNames[i]; }
 
   int TracksterPointCloud::tileLayer(const reco::CaloCluster& layerCluster, const ticlgeom::Tools& rhtools) {
-    const auto firstHit = layerCluster.hitsAndFractions()[0].first;
+    const auto firstHit = layerClusterHit(layerCluster);
     return static_cast<int>(rhtools.getLayerWithOffset(firstHit)) +
            static_cast<int>(rhtools.lastLayer()) * ((rhtools.zside(firstHit) + 1) >> 1) - 1;
   }
@@ -109,7 +110,7 @@ namespace ticl {
     timeError_.assign(n, -1.f);
     for (unsigned int k = 0; k < n; ++k) {
       const auto& lc = layerClusters[k];
-      const auto firstHit = lc.hitsAndFractions()[0].first;
+      const auto firstHit = layerClusterHit(lc);
       masked_[k] = maskedByCLUE3DHighFilter(lc, rhtools);
       layer_[k] = static_cast<short>(rhtools.getLayerWithOffset(firstHit));
       nHits_[k] = static_cast<short>(lc.hitsAndFractions().size());
