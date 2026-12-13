@@ -237,6 +237,7 @@ namespace ticl::egammaSuperCluster {
       int iPhi;
       unsigned int index;
       float d2;
+      double lcEta;
       auto operator<=>(const Entry &other) const {
         return std::tie(layer, iEta, iPhi, index) <=> std::tie(other.layer, other.iEta, other.iPhi, other.index);
       }
@@ -244,25 +245,24 @@ namespace ticl::egammaSuperCluster {
     std::vector<Entry> entries;
     for (auto i : window) {
       const auto &lc = layerClusters[i];
-      const float d2 = reco::deltaR2(lc.eta(), lc.phi(), eta, phi);
+      const double lcEta = lc.eta(), lcPhi = lc.phi();
+      const float d2 = reco::deltaR2(lcEta, lcPhi, eta, phi);
       if (d2 >= outerDR * outerDR || own.count(lc.seed().rawId()) > 0)
         continue;
       const int layer = tileLayer(i);
       if (layer < static_cast<int>(firstLayer) || layer >= static_cast<int>(endLayer))
         continue;
-      const float lcEta = lc.eta(), lcPhi = lc.phi();
-      const int iEta = binning.etaBin(lcEta);
-      int iPhi = binning.phiBin(lcPhi);
+      const int iEta = binning.etaBin(static_cast<float>(lcEta));
+      int iPhi = binning.phiBin(static_cast<float>(lcPhi));
       if (iPhi < box[2])
         iPhi += TileConstants::nPhiBins;
-      entries.push_back({layer, iEta, iPhi, i, d2});
+      entries.push_back({layer, iEta, iPhi, i, d2, lcEta});
     }
     std::sort(entries.begin(), entries.end());
 
     std::array<double, 2> result{0., 0.};
     for (auto const &entry : entries) {
-      const auto &lc = layerClusters[entry.index];
-      const double et = lc.energy() / std::cosh(lc.eta());
+      const double et = layerClusters[entry.index].energy() / std::cosh(entry.lcEta);
       result[1] += et;
       if (entry.d2 < innerDR * innerDR)
         result[0] += et;
