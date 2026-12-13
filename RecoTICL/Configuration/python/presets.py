@@ -442,8 +442,10 @@ def v6(name="v6", target="offline", heterogeneous=False, jet_regions=False):
         # expected raw deposits of its tracks, and its charged candidates keep the track kinematics.
         cfg.interpretations_spec.update({k: cms.float(v) for k, v in JET_PLUS_TRACK_DEPOSIT.items()})
         # A track with a large momentum error in a group with much less raw energy than its expected deposits takes the
-        # energy that balances them (correctUnreliableTracks).
+        # energy that balances them (correctUnreliableTracks), unless nearby neutral tracksters hold the missing deposit
+        # (confirmUnreliableTracksWithNeutrals).
         cfg.candidate_spec.update(jetResidualFromRawDeposit=cms.bool(True), correctUnreliableTracks=cms.bool(True),
+                                  confirmUnreliableTracksWithNeutrals=cms.bool(True),
                                   candidateTracksters=dict(**{k: cms.double(v)
                                                               for k, v in JET_PLUS_TRACK_DEPOSIT.items()}))
         # An extra collection, ticlCandidateRegional: the candidates with the regional Jet+Track balance of the final

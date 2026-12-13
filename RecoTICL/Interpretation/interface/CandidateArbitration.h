@@ -104,6 +104,14 @@ namespace ticl {
                                              const ExpectedDeposit &deposit,
                                              const UnreliableTrackParameters &parameters);
 
+  // Absorbed fractions of the raw energies nearbyRaw of the neutral tracksters near a group, nearest first. When
+  // rawEnergy plus their sum reaches confirmFraction of the expected deposits, they give their energy in order until
+  // rawEnergy plus the absorbed energy equals the expected deposits; the last one can give a part. Else no value.
+  std::optional<std::vector<float>> absorbedNeutralFractions(std::span<const float> nearbyRaw,
+                                                             float rawEnergy,
+                                                             float expected,
+                                                             float confirmFraction);
+
   // Total energy of a trackster that charged hadrons share: the regressed energy plus the claim energies. The
   // calibrated energy of sharedTracksterEnergy estimates the charged part only.
   float sharedTracksterTotalEnergy(const Trackster &ts, std::span<const ChargedOnTrackster> charged);

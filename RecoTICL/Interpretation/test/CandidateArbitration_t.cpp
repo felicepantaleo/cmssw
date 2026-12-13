@@ -410,3 +410,37 @@ TEST_CASE("unreliableTrackEnergies: the floor when the deposits of the other tra
   CHECK(e[0] == tracks[0].energy);
   CHECK(e[1] == kUnreliable.minEnergy);
 }
+
+TEST_CASE("absorbedNeutralFractions: no value when the nearby neutrals do not confirm the group",
+          "[CandidateArbitration]") {
+  const std::vector<float> nearby{30.f, 20.f};
+  CHECK_FALSE(ticl::absorbedNeutralFractions(nearby, 10.f, 100.f, 0.7f).has_value());
+  CHECK_FALSE(ticl::absorbedNeutralFractions({}, 10.f, 100.f, 0.7f).has_value());
+}
+
+TEST_CASE("absorbedNeutralFractions: the nearest neutrals give the energy up to the expected deposits",
+          "[CandidateArbitration]") {
+  SECTION("the last absorbed neutral gives a part, the next ones nothing") {
+    const std::vector<float> nearby{30.f, 40.f, 25.f};
+    const auto f = ticl::absorbedNeutralFractions(nearby, 40.f, 100.f, 0.7f);
+    REQUIRE(f.has_value());
+    REQUIRE(f->size() == 3);
+    CHECK((*f)[0] == 1.f);
+    CHECK_THAT((*f)[1], WithinRel(0.75f, 1e-6f));
+    CHECK((*f)[2] == 0.f);
+  }
+  SECTION("all neutrals are absorbed when they do not reach the expected deposits") {
+    const std::vector<float> nearby{20.f, 15.f};
+    const auto f = ticl::absorbedNeutralFractions(nearby, 40.f, 100.f, 0.7f);
+    REQUIRE(f.has_value());
+    CHECK((*f)[0] == 1.f);
+    CHECK((*f)[1] == 1.f);
+  }
+  SECTION("a neutral without energy gives nothing") {
+    const std::vector<float> nearby{0.f, 60.f};
+    const auto f = ticl::absorbedNeutralFractions(nearby, 40.f, 100.f, 0.7f);
+    REQUIRE(f.has_value());
+    CHECK((*f)[0] == 0.f);
+    CHECK((*f)[1] == 1.f);
+  }
+}

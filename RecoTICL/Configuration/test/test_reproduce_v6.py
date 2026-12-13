@@ -74,11 +74,12 @@ EXPECTED_FROM_DEFAULT = {
                                      "expectedDepositResponse", "expectedDepositLogSlope"),
     # The photon candidate type from the e/gamma supercluster score, the claim trackster energy of the charged hadrons,
     # the hadronic trackster calibration, the expected raw deposit, the Jet+Track residual and the energy of unreliable
-    # tracks.
+    # tracks with their confirmation by nearby neutral tracksters.
     "ticlCandidate": ("photonMinScore", "photonScoreMinPt", "eGammaScore", "eGammaTracksters",
                       "useClaimTracksterEnergy", "hadronicTracksterCalibration",
                       "candidateTracksters.expectedDepositResponse", "candidateTracksters.expectedDepositLogSlope",
-                      "jetResidualFromRawDeposit", "correctUnreliableTracks"),
+                      "jetResidualFromRawDeposit", "correctUnreliableTracks",
+                      "confirmUnreliableTracksWithNeutrals"),
     # The regional balance reads the corrected energy of unreliable tracks.
     "ticlCandidateRegional": ("useCorrectedTrackMomentum",),
     # The tuned CLUEstering parameters.

@@ -118,6 +118,26 @@ namespace ticl {
     return energies;
   }
 
+  std::optional<std::vector<float>> absorbedNeutralFractions(std::span<const float> nearbyRaw,
+                                                             float rawEnergy,
+                                                             float expected,
+                                                             float confirmFraction) {
+    float nearby = 0.f;
+    for (const float raw : nearbyRaw)
+      nearby += raw;
+    if (!(rawEnergy + nearby >= confirmFraction * expected))
+      return std::nullopt;
+    std::vector<float> fractions(nearbyRaw.size(), 0.f);
+    float left = expected - rawEnergy;
+    for (std::size_t i = 0; i < nearbyRaw.size() && left > 0.f; ++i) {
+      if (!(nearbyRaw[i] > 0.f))
+        continue;
+      fractions[i] = std::min(1.f, left / nearbyRaw[i]);
+      left -= fractions[i] * nearbyRaw[i];
+    }
+    return fractions;
+  }
+
   std::optional<float> neutralResidualEnergy(const TracksterEnergyBalance &balance, float floor, float fraction) {
     const float residual = balance.energy - balance.given;
     if (!(residual >= std::max(floor, fraction * balance.energy)))

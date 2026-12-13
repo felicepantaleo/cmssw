@@ -125,6 +125,16 @@ private:
   const UnreliableTrackParameters unreliableTrack_;
   const float unreliableTrackMinAbsEta_;
   const float unreliableTrackMaxAbsEta_;
+  // A group that correctUnreliableTracks would correct keeps the track energies when its raw energy plus the raw energy
+  // of its nearby neutral tracksters is at least unreliableTrackConfirmFraction_ of the expected deposits. The nearby
+  // neutrals then give the energy that balances the deposits (absorbedNeutralFractions). A neutral trackster is nearby
+  // when its barycenter is within unreliableTrackNeutralRadius_ [cm] of the HGCAL impact line of a group track, and
+  // that track is the nearest charged hadron that a group can hold, with momentum at least
+  // unreliableTrackNeutralMinTrackP_.
+  const bool confirmUnreliableTracksWithNeutrals_;
+  const float unreliableTrackNeutralRadius_;
+  const float unreliableTrackConfirmFraction_;
+  const float unreliableTrackNeutralMinTrackP_;
   const edm::EDGetTokenT<std::vector<int>> tracksterSpecies_token_;
   const edm::EDGetTokenT<std::vector<float>> tracksterSpeciesProbabilities_token_;
   // Type probabilities of the candidates (TICLCandidate::typeProbabilities): per track (electron, muon, charged
@@ -173,12 +183,16 @@ private:
                              const std::map<int, std::vector<ChargedOnTrackster>> &chargedOnTrackster,
                              std::map<int, TracksterEnergyBalance> &balance,
                              std::vector<TICLCandidate> &candidates) const;
-  // Sets the energies of unreliableTrackEnergies on the hadrons and along their tracks on their candidates, and the new
-  // momenta in correctedMomentum. Returns true when a hadron changes.
-  bool correctUnreliableGroup(std::span<ChargedOnTrackster> charged,
-                              float rawEnergy,
-                              std::vector<TICLCandidate> &candidates,
-                              std::vector<float> &correctedMomentum) const;
+  // Energies of unreliableTrackEnergies for the hadrons of a group; empty when no hadron changes.
+  std::vector<float> unreliableGroupEnergies(std::span<const ChargedOnTrackster> charged,
+                                             float rawEnergy,
+                                             const std::vector<TICLCandidate> &candidates) const;
+  // Sets the energies on the hadrons and along their tracks on their candidates, and the new momenta in
+  // correctedMomentum.
+  void setUnreliableGroupEnergies(std::span<ChargedOnTrackster> charged,
+                                  const std::vector<float> &energies,
+                                  std::vector<TICLCandidate> &candidates,
+                                  std::vector<float> &correctedMomentum) const;
 
   // Neutral residuals (neutralResidualEnergy): typed by the trackster PID or, when tracksterSpecies is not empty, by
   // its species, with the species probabilities.
@@ -187,13 +201,15 @@ private:
                               const std::vector<int> &tracksterSpecies,
                               const std::vector<float> &tracksterSpeciesProbabilities,
                               std::vector<TICLCandidate> &candidates) const;
-  // Neutral candidates: each takes the share of its trackster energy that comes from the particle it represents.
+  // Neutral candidates: each takes the share of its trackster energy that comes from the particle it represents, less
+  // the fraction absorbed by a charged hadron (absorbed: per neutral, or empty).
   void appendNeutralCandidates(const edm::Handle<std::vector<Trackster>> &tracksters_h,
                                const std::vector<reco::CaloCluster> &layerClusters,
                                const std::vector<int> &neutralIdx,
                                const std::vector<int> &neutralPdg,
                                const std::vector<float> &neutralSpeciesProbabilities,
                                const std::vector<float> &photonScore,
+                               const std::vector<float> &absorbed,
                                std::vector<TICLCandidate> &candidates) const;
   // A charged candidate takes the kinematics of the best muon track when takesMuonKinematics holds. Per candidate:
   // its muon (null: none), the type of its muon track (-1: none) and its energy before the muon kinematics.
@@ -304,6 +320,10 @@ TICLCandidateArbitrationProducer::TICLCandidateArbitrationProducer(const edm::Pa
                        std::hypot(kUnreliableTrackMinMomentum, ticl::mpion)},
       unreliableTrackMinAbsEta_(ps.getParameter<float>("unreliableTrackMinAbsEta")),
       unreliableTrackMaxAbsEta_(ps.getParameter<float>("unreliableTrackMaxAbsEta")),
+      confirmUnreliableTracksWithNeutrals_(ps.getParameter<bool>("confirmUnreliableTracksWithNeutrals")),
+      unreliableTrackNeutralRadius_(ps.getParameter<float>("unreliableTrackNeutralRadius")),
+      unreliableTrackConfirmFraction_(ps.getParameter<float>("unreliableTrackConfirmFraction")),
+      unreliableTrackNeutralMinTrackP_(ps.getParameter<float>("unreliableTrackNeutralMinTrackP")),
       tracksterSpecies_token_(consumes<std::vector<int>>(interpretationTag(ps, "tracksterSpecies"))),
       tracksterSpeciesProbabilities_token_(
           consumes<std::vector<float>>(interpretationTag(ps, "tracksterSpeciesProbabilities"))),
@@ -352,6 +372,11 @@ TICLCandidateArbitrationProducer::TICLCandidateArbitrationProducer(const edm::Pa
         << "correctUnreliableTracks requires 0 < unreliableTrackMaxDepositFraction <= 1, unreliableTrackMinSigmaP > 0, "
            "unreliableTrackMinRelSigmaP >= 0, unreliableTrackMinAbsEta < unreliableTrackMaxAbsEta and an expected "
            "deposit with a positive response and a slope of at least 0";
+  if (confirmUnreliableTracksWithNeutrals_ &&
+      (!correctUnreliableTracks_ || !(unreliableTrackNeutralRadius_ > 0.f) || !(unreliableTrackConfirmFraction_ > 0.f)))
+    throw cms::Exception("Configuration")
+        << "confirmUnreliableTracksWithNeutrals requires correctUnreliableTracks, unreliableTrackNeutralRadius > 0 and "
+           "unreliableTrackConfirmFraction > 0";
   const auto &candidateTracksters = ps.getParameter<edm::ParameterSet>("candidateTracksters");
   const auto &assignment = candidateTracksters.getParameter<std::string>("assignment");
   if (assignment != "none" && assignment != "nearest" && assignment != "energyShare")
@@ -401,10 +426,10 @@ void TICLCandidateArbitrationProducer::beginRun(edm::Run const &, edm::EventSetu
   bfield_ = es.getHandle(bfield_token_);
   propagator_ = es.getHandle(propagator_token_);
   trackingGeometry_ = es.getHandle(trackingGeometry_token_);
-  if (buildCandidateTracksters_) {
+  if (buildCandidateTracksters_)
     rhtools_.setGeometry(es.getData(ticlGeomToken_));
+  if (buildCandidateTracksters_ || confirmUnreliableTracksWithNeutrals_)
     frontDisks_ = utils::buildHGCalFirstDisks(*hgcons_);
-  }
 }
 
 std::map<int, EnergyWithError> TICLCandidateArbitrationProducer::calibratedTracksterEnergies(
@@ -588,6 +613,70 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
   };
   // Momentum of each corrected unreliable track, by candidate index (-1 or out of range: the track momentum).
   std::vector<float> correctedMomentum;
+  // Per neutral trackster (neutralIdx order): the nearest track that a group can hold within
+  // unreliableTrackNeutralRadius_ (-1: none), filled at the first confirmation of the event; the absorbed fraction.
+  std::vector<int> nearestTrack;
+  std::vector<float> absorbedFraction;
+  auto fillNearestTracks = [&]() {
+    nearestTrack.assign(neutralIdx.size(), -1);
+    std::vector<float> nearestDistance(neutralIdx.size(), unreliableTrackNeutralRadius_);
+    for (size_t iTrack = 0; iTrack < trackMode.size(); ++iTrack) {
+      const auto mode = static_cast<TrackMode>(trackMode[iTrack]);
+      const int tsIdx = trackToTrackster[iTrack];
+      if ((mode != TrackMode::kChargedHadron && mode != TrackMode::kJetMember && mode != TrackMode::kRecovery) ||
+          (tsIdx >= 0 && mode != TrackMode::kJetMember && !tracksters[tsIdx].isHadronic()) ||
+          (*tracks_h)[iTrack].p() < unreliableTrackNeutralMinTrackP_)
+        continue;
+      const auto impact = propagateToHGCalFront((*tracks_h)[iTrack], bfield_.product(), *propagator_, frontDisks_);
+      for (size_t k = 0; k < neutralIdx.size(); ++k) {
+        float dist;
+        if (impactTransverseDistanceBelow(impact, tracksters[neutralIdx[k]].barycenter(), nearestDistance[k], dist)) {
+          nearestDistance[k] = dist;
+          nearestTrack[k] = static_cast<int>(iTrack);
+        }
+      }
+    }
+  };
+  // True when the nearby neutrals of the group confirm its track energies; they then absorb the energy that balances
+  // the expected deposits.
+  auto confirmWithNeutrals = [&](std::span<const ChargedOnTrackster> charged, float rawEnergy) {
+    if (nearestTrack.size() != neutralIdx.size())
+      fillNearestTracks();
+    std::vector<std::pair<float, size_t>> nearby;
+    float expected = 0.f;
+    for (auto const &c : charged) {
+      expected += claimDeposit_(c.energy);
+      auto const &track = candidates[c.candidate].trackPtr();
+      std::optional<TrackImpact> impact;
+      for (size_t k = 0; k < neutralIdx.size(); ++k) {
+        if (nearestTrack[k] != static_cast<int>(track.key()))
+          continue;
+        if (!impact)
+          impact = propagateToHGCalFront(*track, bfield_.product(), *propagator_, frontDisks_);
+        nearby.emplace_back(impactTransverseDistance(*impact, tracksters[neutralIdx[k]].barycenter()), k);
+      }
+    }
+    std::sort(nearby.begin(), nearby.end());
+    std::vector<float> nearbyRaw;
+    nearbyRaw.reserve(nearby.size());
+    for (auto const &n : nearby)
+      nearbyRaw.push_back(tracksters[neutralIdx[n.second]].raw_energy());
+    const auto fractions = absorbedNeutralFractions(nearbyRaw, rawEnergy, expected, unreliableTrackConfirmFraction_);
+    if (!fractions)
+      return false;
+    absorbedFraction.resize(neutralIdx.size(), 0.f);
+    for (size_t i = 0; i < nearby.size(); ++i)
+      absorbedFraction[nearby[i].second] = (*fractions)[i];
+    return true;
+  };
+  // Corrects the unreliable hadrons of a group, unless the nearby neutrals confirm it. True when a hadron changes.
+  auto correctUnreliableGroup = [&](std::span<ChargedOnTrackster> charged, float rawEnergy) {
+    const auto energies = unreliableGroupEnergies(charged, rawEnergy, candidates);
+    if (energies.empty() || (confirmUnreliableTracksWithNeutrals_ && confirmWithNeutrals(charged, rawEnergy)))
+      return false;
+    setUnreliableGroupEnergies(charged, energies, candidates, correctedMomentum);
+    return true;
+  };
   // The last candidate, a charged hadron, joins the energy combination of its trackster (combineChargedHadrons), or
   // takes the combined energy with its claim trackster when it has no trackster and useCombinedClaimEnergy allows it.
   auto addToEnergyCombination = [&](size_t iTrack, const reco::Track &tk, int tsIdx, bool jetMember) {
@@ -598,7 +687,7 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
       if (correctUnreliableTracks_) {
         ChargedOnTrackster alone{
             candidates.size() - 1, std::sqrt(p * p + ticl::mpion2), sigmaP * sigmaP, jetMember, 0.f, 0.f};
-        if (correctUnreliableGroup(std::span(&alone, 1), claimRawEnergy(iTrack), candidates, correctedMomentum))
+        if (correctUnreliableGroup(std::span(&alone, 1), claimRawEnergy(iTrack)))
           return;
       }
       if (claim != nullptr) {
@@ -723,7 +812,7 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
       float rawEnergy = tracksters[tsIdx].raw_energy();
       for (auto const &c : charged)
         rawEnergy += claimRawEnergy(candidates[c.candidate].trackPtr().key());
-      correctUnreliableGroup(charged, rawEnergy, candidates, correctedMomentum);
+      correctUnreliableGroup(charged, rawEnergy);
     }
   }
   combineChargedHadrons(tracksters, chargedOnTrackster, balance, candidates);
@@ -755,6 +844,7 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
                           neutralPdg,
                           evt.get(neutralSpeciesProbabilities_token_),
                           photonScore,
+                          absorbedFraction,
                           candidates);
   ticl::assignTimeToCandidates(candidates,
                                inputTimingView,
@@ -776,6 +866,16 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
       // The candidate keeps the time of assignTimeToCandidates.
       cand.appendTrackster(edm::Ptr<Trackster>(tracksters_h, (*claimOfTrack)[track.key()]));
     }
+  }
+  // A fully absorbed neutral trackster goes to the candidate of the track that absorbs it.
+  for (size_t k = 0; k < absorbedFraction.size(); ++k) {
+    if (absorbedFraction[k] < 1.f)
+      continue;
+    for (auto &cand : candidates)
+      if (cand.trackPtr().isNonnull() && static_cast<int>(cand.trackPtr().key()) == nearestTrack[k]) {
+        cand.appendTrackster(edm::Ptr<Trackster>(tracksters_h, neutralIdx[k]));
+        break;
+      }
   }
   if (buildCandidateTracksters_) {
     std::vector<std::optional<TrackImpact>> impacts(candidates.size());
@@ -840,22 +940,28 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
   evt.put(std::move(muons.energyBeforeMuon), "energyBeforeMuon");
 }
 
-bool TICLCandidateArbitrationProducer::correctUnreliableGroup(std::span<ChargedOnTrackster> charged,
-                                                              float rawEnergy,
-                                                              std::vector<TICLCandidate> &candidates,
-                                                              std::vector<float> &correctedMomentum) const {
+std::vector<float> TICLCandidateArbitrationProducer::unreliableGroupEnergies(
+    std::span<const ChargedOnTrackster> charged, float rawEnergy, const std::vector<TICLCandidate> &candidates) const {
   std::vector<bool> eligible;
   eligible.reserve(charged.size());
   for (auto const &c : charged) {
     const float absEta = std::abs(candidates[c.candidate].trackPtr()->eta());
     eligible.push_back(absEta >= unreliableTrackMinAbsEta_ && absEta < unreliableTrackMaxAbsEta_);
   }
-  const auto energies = unreliableTrackEnergies(charged, eligible, rawEnergy, claimDeposit_, unreliableTrack_);
-  bool changed = false;
+  auto energies = unreliableTrackEnergies(charged, eligible, rawEnergy, claimDeposit_, unreliableTrack_);
+  for (std::size_t i = 0; i < charged.size(); ++i)
+    if (energies[i] != charged[i].energy)
+      return energies;
+  return {};
+}
+
+void TICLCandidateArbitrationProducer::setUnreliableGroupEnergies(std::span<ChargedOnTrackster> charged,
+                                                                  const std::vector<float> &energies,
+                                                                  std::vector<TICLCandidate> &candidates,
+                                                                  std::vector<float> &correctedMomentum) const {
   for (std::size_t i = 0; i < charged.size(); ++i) {
     if (energies[i] == charged[i].energy)
       continue;
-    changed = true;
     charged[i].energy = energies[i];
     auto &cand = candidates[charged[i].candidate];
     cand.setP4(p4Along(cand.trackPtr()->momentum(), energies[i], ticl::mpion));
@@ -863,7 +969,6 @@ bool TICLCandidateArbitrationProducer::correctUnreliableGroup(std::span<ChargedO
       correctedMomentum.resize(charged[i].candidate + 1, -1.f);
     correctedMomentum[charged[i].candidate] = cand.p();
   }
-  return changed;
 }
 
 void TICLCandidateArbitrationProducer::appendNeutralResiduals(const edm::Handle<std::vector<Trackster>> &tracksters_h,
@@ -898,6 +1003,7 @@ void TICLCandidateArbitrationProducer::appendNeutralCandidates(const edm::Handle
                                                                const std::vector<int> &neutralPdg,
                                                                const std::vector<float> &neutralSpeciesProbabilities,
                                                                const std::vector<float> &photonScore,
+                                                               const std::vector<float> &absorbed,
                                                                std::vector<TICLCandidate> &candidates) const {
   if (neutralSpeciesProbabilities.size() != kNeutralSpecies * neutralIdx.size())
     throw cms::Exception("LogicError") << "TICLCandidateArbitrationProducer: " << neutralSpeciesProbabilities.size()
@@ -907,10 +1013,14 @@ void TICLCandidateArbitrationProducer::appendNeutralCandidates(const edm::Handle
     edm::Ptr<Trackster> tracksterPtr(tracksters_h, neutralIdx[k]);
     edm::Ptr<reco::Track> trackPtr;
     TICLCandidate cand(trackPtr, tracksterPtr);
-    const auto scale =
-        neutralEnergyScale(cand.energy(), cand.pt(), neutralShare[k], neutralShareMinPt_, neutralMinEnergy_);
+    auto scale = neutralEnergyScale(cand.energy(), cand.pt(), neutralShare[k], neutralShareMinPt_, neutralMinEnergy_);
     if (!scale)
       continue;
+    if (!absorbed.empty() && absorbed[k] > 0.f) {
+      if (absorbed[k] >= 1.f || cand.energy() * *scale * (1.f - absorbed[k]) < neutralMinEnergy_)
+        continue;
+      *scale *= 1.f - absorbed[k];
+    }
     cand.setP4(cand.p4() * *scale);
     if (neutralPdg[k] != 0)
       cand.setPdgId(neutralPdg[k]);
@@ -1026,6 +1136,19 @@ void TICLCandidateArbitrationProducer::fillDescriptions(edm::ConfigurationDescri
       ->setComment("Max raw energy of a group over the expected raw deposits of its tracks for a correction.");
   desc.add<float>("unreliableTrackMinAbsEta", 1.6f)->setComment("Min |eta| of an unreliable track.");
   desc.add<float>("unreliableTrackMaxAbsEta", 2.8f)->setComment("Max |eta| of an unreliable track (excluded).");
+  desc.add<bool>("confirmUnreliableTracksWithNeutrals", false)
+      ->setComment(
+          "With correctUnreliableTracks, a group to correct keeps the track energies when its raw energy plus the "
+          "raw energy of its nearby neutral tracksters is at least unreliableTrackConfirmFraction of the expected "
+          "deposits. The nearby neutrals, nearest first, then lose the energy up to the expected deposits.");
+  desc.add<float>("unreliableTrackNeutralRadius", 10.f)
+      ->setComment(
+          "A neutral trackster is near a group track when its barycenter is within this distance [cm] of the HGCAL "
+          "impact line of the track, and no other track that a group can hold is nearer.");
+  desc.add<float>("unreliableTrackConfirmFraction", 0.7f)
+      ->setComment("Min raw energy of a group with its nearby neutrals over the expected deposits of its tracks.");
+  desc.add<float>("unreliableTrackNeutralMinTrackP", 5.f)
+      ->setComment("Min momentum [GeV] of a track that can have nearby neutral tracksters.");
   desc.add<float>("trackMomentumErrorScale", 2.0f)->setComment("Scale of the track momentum error.");
   desc.add<float>("hadronicTrackMomentumErrorScale", 1.0f)
       ->setComment("Scale of the track momentum error of the charged hadrons that share a trackster.");
