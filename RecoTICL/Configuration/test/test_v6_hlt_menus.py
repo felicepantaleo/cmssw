@@ -12,7 +12,7 @@ from FWCore.ParameterSet.SequenceTypes import ModuleNodeVisitor
 
 MENUS = (("HLT_NGTScouting_cff", ("alpaka", "ngtScouting")), ("HLT_75e33_timing_cff", ()), ("HLT_75e33_cff", ()))
 V5_ONLY = ("hltFilteredLayerClustersCLUE3DHigh", "hltTiclSeedingGlobal", "hltTiclTrackstersCLUE3DHigh",
-           "hltFilteredLayerClustersRecovery")
+           "hltFilteredLayerClustersRecovery", "hltTiclLayerTileProducer")
 TICL_PREFIXES = ("hltTicl", "hltFilteredLayerClusters", "hltPfTICL", "hltHgcalSoAMergeLayerClusters", "hltHGCalRecHitMap")
 HGCAL_PF_RECHITS = ("hltParticleFlowRecHitHGC", "hltParticleFlowRecHitHGCL1Seeded")
 # Inputs that a module reads only when a switch of the module is on.

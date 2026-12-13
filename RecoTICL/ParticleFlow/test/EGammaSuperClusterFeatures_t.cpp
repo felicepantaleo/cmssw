@@ -66,13 +66,9 @@ namespace {
                        reco::Track::CovarianceMatrix());
   }
 
-  // Tiles with the layer clusters, each on its layer index.
-  std::unique_ptr<TICLLayerTiles> tiles(const std::vector<reco::CaloCluster> &lcs,
-                                        const std::vector<unsigned int> &layers) {
-    auto result = std::make_unique<TICLLayerTiles>();
-    for (std::size_t i = 0; i < lcs.size(); ++i)
-      result->fill(layers[i], lcs[i].eta(), lcs[i].phi(), i);
-    return result;
+  // The tile layer of each layer cluster.
+  auto tileLayers(const std::vector<int> &layers) {
+    return [layers](unsigned int i) { return layers[i]; };
   }
 
   double et(const reco::CaloCluster &lc) { return lc.energy() / std::cosh(lc.eta()); }
@@ -183,10 +179,15 @@ TEST_CASE("isolationEt: inner and outer cones, the own layer clusters and the ot
                                              cluster(2., eta + 0.2 * side, 0., {11}),
                                              cluster(7., eta, 0.4, {12}),
                                              cluster(9., -eta, 0.1, {13})};
-    const unsigned int layer = side > 0. ? kLastLayer + 3 : 3;
-    const unsigned int mirror = side > 0. ? 3 : kLastLayer + 3;
-    const auto t = tiles(lcs, {layer, layer, layer + 1, layer, mirror});
-    const auto iso = egsc::isolationEt(sc, *t, lcs, kLastLayer, egsc::kIsolationInnerDR, egsc::kIsolationOuterDR);
+    const int layer = side > 0. ? kLastLayer + 3 : 3;
+    const int mirror = side > 0. ? 3 : kLastLayer + 3;
+    const auto iso = egsc::isolationEt(sc,
+                                       lcs,
+                                       egsc::clusterDirections(lcs),
+                                       tileLayers({layer, layer, layer + 1, layer, mirror}),
+                                       kLastLayer,
+                                       egsc::kIsolationInnerDR,
+                                       egsc::kIsolationOuterDR);
     CHECK_THAT(iso[0], WithinRel(et(lcs[1]), 1e-6));
     CHECK_THAT(iso[1], WithinRel(et(lcs[1]) + et(lcs[2]), 1e-6));
   }
@@ -196,8 +197,13 @@ TEST_CASE("isolationEt: a layer cluster across the phi seam", "[isolationEt]") {
   const std::vector<reco::CaloCluster> clusters{cluster(40., 2.4, M_PI - 0.01, {1})};
   const auto sc = superCluster(clusters, 2.4, M_PI - 0.01);
   const std::vector<reco::CaloCluster> lcs{cluster(3., 2.4, -M_PI + 0.05, {10})};
-  const auto iso = egsc::isolationEt(
-      sc, *tiles(lcs, {kLastLayer}), lcs, kLastLayer, egsc::kIsolationInnerDR, egsc::kIsolationOuterDR);
+  const auto iso = egsc::isolationEt(sc,
+                                     lcs,
+                                     egsc::clusterDirections(lcs),
+                                     tileLayers({kLastLayer}),
+                                     kLastLayer,
+                                     egsc::kIsolationInnerDR,
+                                     egsc::kIsolationOuterDR);
   CHECK_THAT(iso[0], WithinRel(et(lcs[0]), 1e-6));
   CHECK_THAT(iso[1], WithinRel(et(lcs[0]), 1e-6));
 }

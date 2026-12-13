@@ -174,38 +174,98 @@ namespace ticl::egammaSuperCluster {
   inline constexpr float kIsolationInnerDR = 0.15f;
   inline constexpr float kIsolationOuterDR = 0.3f;
 
-  // Transverse energy [GeV] of the layer clusters within innerDR and outerDR of the supercluster position whose seed hit
-  // is not a hit of the supercluster. Only the tiles of the endcap of the supercluster are read: the layers
-  // [0, lastLayer) for eta < 0 and [lastLayer, 2 lastLayer) for eta > 0.
+  // Direction of the position of each layer cluster: z / rho, and the unit vector in the transverse plane.
+  struct ClusterDirections {
+    std::vector<float> zOverRho, cosPhi, sinPhi;
+  };
+  inline ClusterDirections clusterDirections(const std::vector<reco::CaloCluster> &layerClusters) {
+    ClusterDirections result;
+    const auto n = layerClusters.size();
+    result.zOverRho.resize(n);
+    result.cosPhi.resize(n);
+    result.sinPhi.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto &p = layerClusters[i].position();
+      const double rho = std::sqrt(p.x() * p.x() + p.y() * p.y());
+      result.zOverRho[i] = p.z() / rho;
+      result.cosPhi[i] = p.x() / rho;
+      result.sinPhi[i] = p.y() / rho;
+    }
+    return result;
+  }
+
+  // Transverse energy [GeV] of the endcap layer clusters within innerDR and outerDR of the supercluster position whose
+  // seed hit is not a hit of the supercluster. Only the layer clusters of the endcap of the supercluster count: tile
+  // layers [0, lastLayer) for eta < 0 and [lastLayer, 2 lastLayer) for eta > 0. The sums run in the order of the
+  // TICLLayerTiles search: tile layer, eta bin, phi bin from the start of the search box, layer cluster index.
+  // tileLayer(i) is the TICLLayerTiles layer of layer cluster i, negative for a cluster that is not in the tiles.
+  template <typename TileLayer>
   inline std::array<double, 2> isolationEt(const reco::SuperCluster &sc,
-                                           const TICLLayerTiles &tiles,
                                            const std::vector<reco::CaloCluster> &layerClusters,
+                                           const ClusterDirections &directions,
+                                           TileLayer &&tileLayer,
                                            unsigned int lastLayer,
                                            float innerDR,
                                            float outerDR) {
+    static const ticl::TICLLayerTile binning;
     std::unordered_set<uint32_t> own;
     own.reserve(sc.hitsAndFractions().size());
     for (auto const &hf : sc.hitsAndFractions())
       own.insert(hf.first.rawId());
     const float eta = sc.position().eta(), phi = sc.position().phi();
-    std::array<double, 2> result{0., 0.};
     const unsigned int firstLayer = eta > 0.f ? lastLayer : 0;
     const unsigned int endLayer = std::min(firstLayer + lastLayer, static_cast<unsigned int>(TileConstants::nLayers));
-    for (unsigned int layer = firstLayer; layer < endLayer; ++layer) {
-      const auto &tile = tiles[layer];
-      const auto box = tile.searchBoxEtaPhi(eta - outerDR, eta + outerDR, phi - outerDR, phi + outerDR);
-      for (int iEta = box[0]; iEta <= box[1]; ++iEta)
-        for (int iPhi = box[2]; iPhi <= box[3]; ++iPhi)
-          for (auto i : tile[tile.globalBin(iEta, iPhi % TileConstants::nPhiBins)]) {
-            const auto &lc = layerClusters[i];
-            const float d2 = reco::deltaR2(lc.eta(), lc.phi(), eta, phi);
-            if (d2 >= outerDR * outerDR || own.count(lc.seed().rawId()) > 0)
-              continue;
-            const double et = lc.energy() / std::cosh(lc.eta());
-            result[1] += et;
-            if (d2 < innerDR * innerDR)
-              result[0] += et;
-          }
+    const auto box = binning.searchBoxEtaPhi(eta - outerDR, eta + outerDR, phi - outerDR, phi + outerDR);
+
+    // Loose window that contains every layer cluster with deltaR < outerDR: z/rho is monotonic in eta, and the cosine
+    // of the azimuthal angle is monotonic in |delta phi|.
+    constexpr float kMargin = 0.01f;
+    const float zOverRhoMin = std::sinh(eta - outerDR - kMargin), zOverRhoMax = std::sinh(eta + outerDR + kMargin);
+    const float cosPhi = std::cos(phi), sinPhi = std::sin(phi), cosWindow = std::cos(outerDR + kMargin);
+    const auto nClusters = static_cast<unsigned int>(layerClusters.size());
+    std::vector<unsigned int> window;
+    for (unsigned int i = 0; i < nClusters; ++i) {
+      const float zOverRho = directions.zOverRho[i];
+      if (zOverRho > zOverRhoMin && zOverRho < zOverRhoMax &&
+          directions.cosPhi[i] * cosPhi + directions.sinPhi[i] * sinPhi > cosWindow)
+        window.push_back(i);
+    }
+
+    struct Entry {
+      int layer;
+      int iEta;
+      int iPhi;
+      unsigned int index;
+      float d2;
+      auto operator<=>(const Entry &other) const {
+        return std::tie(layer, iEta, iPhi, index) <=> std::tie(other.layer, other.iEta, other.iPhi, other.index);
+      }
+    };
+    std::vector<Entry> entries;
+    for (auto i : window) {
+      const auto &lc = layerClusters[i];
+      const float d2 = reco::deltaR2(lc.eta(), lc.phi(), eta, phi);
+      if (d2 >= outerDR * outerDR || own.count(lc.seed().rawId()) > 0)
+        continue;
+      const int layer = tileLayer(i);
+      if (layer < static_cast<int>(firstLayer) || layer >= static_cast<int>(endLayer))
+        continue;
+      const float lcEta = lc.eta(), lcPhi = lc.phi();
+      const int iEta = binning.etaBin(lcEta);
+      int iPhi = binning.phiBin(lcPhi);
+      if (iPhi < box[2])
+        iPhi += TileConstants::nPhiBins;
+      entries.push_back({layer, iEta, iPhi, i, d2});
+    }
+    std::sort(entries.begin(), entries.end());
+
+    std::array<double, 2> result{0., 0.};
+    for (auto const &entry : entries) {
+      const auto &lc = layerClusters[entry.index];
+      const double et = lc.energy() / std::cosh(lc.eta());
+      result[1] += et;
+      if (entry.d2 < innerDR * innerDR)
+        result[0] += et;
     }
     return result;
   }

@@ -147,7 +147,7 @@ def v6_hlt(name="v6_hlt"):
 
 # The TICLv5 modules and sequences of the HLT menu that TICLv6 does not use.
 _V5_ONLY_MODULES = ("hltFilteredLayerClustersCLUE3DHigh", "hltTiclSeedingGlobal", "hltTiclTrackstersCLUE3DHigh",
-                    "hltFilteredLayerClustersRecovery")
+                    "hltFilteredLayerClustersRecovery", "hltTiclLayerTileProducer")
 _V5_ONLY_SEQUENCES = ("HLTTiclTrackstersCLUE3DHighStepSequence", "HLTTiclTrackstersRecoverySequence")
 
 
@@ -195,7 +195,6 @@ def _use_v6_egamma(process, target):
         layerClusters=interpretations.layer_clusters,
         hitMap="hltHGCalRecHitMap:hgcalRecHitMap",
         hits="hltHGCalRecHitMap:RefProdVectorHGCRecHitCollection",
-        layerTiles="hltTiclLayerTileProducer",
         tracks=interpretations.tracks,
         interpretations=target.interpretations_label,
         typeScoreModel="")
@@ -245,3 +244,4 @@ def use_v6(process):
                 _replace_input_label(module, target.candidate_label, target.interpretations_label)
     _use_v6_egamma(process, target)
     return process
+

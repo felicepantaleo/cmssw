@@ -39,7 +39,6 @@
 #include "DataFormats/EgammaReco/interface/SuperCluster.h"
 #include "DataFormats/EgammaReco/interface/SuperClusterFwd.h"
 #include "DataFormats/HGCRecHit/interface/HGCRecHitCollections.h"
-#include "DataFormats/HGCalReco/interface/TICLLayerTile.h"
 #include "DataFormats/HGCalReco/interface/Trackster.h"
 #include "DataFormats/Math/interface/deltaPhi.h"
 #include "DataFormats/TrackReco/interface/Track.h"
@@ -105,7 +104,6 @@ private:
   const double minScore_;
   const double minScoreHighEt_;
   const double scoreEtSplit_;
-  edm::EDGetTokenT<TICLLayerTiles> layerTiles_token_;
   edm::EDGetTokenT<std::vector<reco::Track>> tracks_token_;
   edm::EDGetTokenT<std::vector<int>> eGammaIndex_token_, trackToTrackster_token_, trackMode_token_, neutralIdx_token_,
       neutralPdg_token_;
@@ -136,7 +134,6 @@ TICLEGammaSuperClustersProducer::TICLEGammaSuperClustersProducer(const edm::Para
       index_put_token_(produces<std::vector<int>>("tracksterIndex")),
       score_put_token_(produces<std::vector<float>>("tracksterScore")) {
   if (!ps.getParameter<std::string>("scoreModel").empty() || !ps.getParameter<std::string>("typeScoreModel").empty()) {
-    layerTiles_token_ = consumes(ps.getParameter<edm::InputTag>("layerTiles"));
     tracks_token_ = consumes(ps.getParameter<edm::InputTag>("tracks"));
     const auto &eg = ps.getParameter<edm::InputTag>("eGammaTracksters");
     eGammaIndex_token_ = consumes(edm::InputTag(eg.label(), "interpretationIndex", eg.process()));
@@ -380,7 +377,6 @@ void TICLEGammaSuperClustersProducer::produce(edm::Event &evt, const edm::EventS
   if ((scoreModel != nullptr || typeScoreModel != nullptr) && !passing.empty()) {
     const auto &hitMap = evt.get(hitMap_token_);
     const edm::MultiSpan<HGCRecHit> hits(evt.get(hits_token_));
-    const auto &tiles = evt.get(layerTiles_token_);
     const auto &tracks = evt.get(tracks_token_);
     auto trackTiles = std::make_unique<egsc::TrackTiles>();
     egsc::fillTrackTiles(tracks, *trackTiles);
@@ -406,13 +402,26 @@ void TICLEGammaSuperClustersProducer::produce(edm::Event &evt, const edm::EventS
     const auto n = static_cast<int64_t>(passing.size());
     cms::Ort::FloatArrays input(1);
     input[0].reserve(passing.size() * egsc::kNScoreFeatures);
+    // Layer of a layer cluster in the TICLLayerTiles of TICLLayerTileProducer, -1 in the barrel.
+    auto tileLayer = [&](unsigned int k) {
+      const auto id = layerClusters[k].hitsAndFractions()[0].first;
+      if (tools_.isBarrel(id))
+        return -1;
+      return static_cast<int>(tools_.getLayerWithOffset(id) + tools_.lastLayer() * ((tools_.zside(id) + 1) >> 1)) - 1;
+    };
+    const auto directions = egsc::clusterDirections(layerClusters);
     for (auto i : passing) {
       const auto &sc = superClusters[i];
       const auto &ts = eGammaTracksters[tracksterIndex[i]];
       const auto regression =
           egsc::regressionFeatures(sc, ts, egsc::cellFeatures(sc, hitMap, hits, tools_), hits.size());
-      const auto isolation = egsc::isolationEt(
-          sc, tiles, layerClusters, tools_.lastLayer(), egsc::kIsolationInnerDR, egsc::kIsolationOuterDR);
+      const auto isolation = egsc::isolationEt(sc,
+                                               layerClusters,
+                                               directions,
+                                               tileLayer,
+                                               tools_.lastLayer(),
+                                               egsc::kIsolationInnerDR,
+                                               egsc::kIsolationOuterDR);
       const int type = typeOf(tracksterIndex[i]);
       const auto features = egsc::scoreFeatures(regression,
                                                 sc,
@@ -492,10 +501,6 @@ void TICLEGammaSuperClustersProducer::fillDescriptions(edm::ConfigurationDescrip
       ->setComment("Transverse energy [GeV] after the regression that separates minScore and minScoreHighEt.");
   desc.add<std::string>("typeScoreModel", "RecoTICL/ParticleFlow/data/egammaSuperClusters/type_v3.onnx")
       ->setComment("FileInPath of the ONNX score on scoreFeatures for the instance tracksterScore; empty: the score.");
-  desc.add<edm::InputTag>("layerTiles", edm::InputTag("ticlLayerTileProducer"))
-      ->setComment(
-          "Tiles of the layer clusters for the isolation of the score features, with scoreModel or typeScoreModel "
-          "set.");
   desc.add<edm::InputTag>("tracks", edm::InputTag("generalTracks"))
       ->setComment("Tracks of the track features of the score features, with scoreModel or typeScoreModel set.");
   desc.add<edm::InputTag>("interpretations", edm::InputTag("ticlTracksterInterpretations"))
