@@ -1206,34 +1206,35 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
     math::XYZPoint position;
     float absZ;
     bool inCEE;
+    bool claimed;
     unsigned int index;
   };
+  // Each pool cluster is read once.
+  std::vector<PoolCluster> compact(pool.size());
   std::vector<int> etaBinOf(pool.size()), phiBinOf(pool.size());
   int nEta = 1;
   for (std::size_t k = 0; k < pool.size(); ++k) {
-    const auto bins = angleBins(layerClusters[pool[k]], kBin);
+    const auto &lc = layerClusters[pool[k]];
+    const auto bins = angleBins(lc, kBin);
     etaBinOf[k] = bins[0];
     phiBinOf[k] = bins[1];
     nEta = std::max(nEta, etaBinOf[k] + 1);
+    compact[k] = {
+        lc.position(), std::abs(static_cast<float>(lc.z())), lc.seed().det() == DetId::HGCalEE, false, pool[k]};
   }
   auto bin = [&](int side, int ie, int ip) { return (side * nEta + ie) * nPhi + ip; };
   std::vector<int> binStart(2 * nEta * nPhi + 1, 0);
   auto inGrid = [&](std::size_t k) { return etaBinOf[k] >= 0 && phiBinOf[k] >= 0 && phiBinOf[k] < nPhi; };
   for (std::size_t k = 0; k < pool.size(); ++k)
     if (inGrid(k))
-      ++binStart[bin(layerClusters[pool[k]].z() > 0 ? 1 : 0, etaBinOf[k], phiBinOf[k]) + 1];
+      ++binStart[bin(compact[k].position.z() > 0 ? 1 : 0, etaBinOf[k], phiBinOf[k]) + 1];
   std::partial_sum(binStart.begin(), binStart.end(), binStart.begin());
   std::vector<PoolCluster> binned(binStart.back());
   {
     std::vector<int> next(binStart.begin(), binStart.end() - 1);
-    for (std::size_t k = 0; k < pool.size(); ++k) {
-      if (!inGrid(k))
-        continue;
-      const unsigned int v = pool[k];
-      const auto &lc = layerClusters[v];
-      binned[next[bin(lc.z() > 0 ? 1 : 0, etaBinOf[k], phiBinOf[k])]++] = {
-          lc.position(), std::abs(static_cast<float>(lc.z())), lc.seed().det() == DetId::HGCalEE, v};
-    }
+    for (std::size_t k = 0; k < pool.size(); ++k)
+      if (inGrid(k))
+        binned[next[bin(compact[k].position.z() > 0 ? 1 : 0, etaBinOf[k], phiBinOf[k])]++] = compact[k];
   }
   // The leftover of each layer cluster (-1: none) and the raw energy of each leftover.
   std::vector<int> leftoverOf;
@@ -1337,9 +1338,9 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
   const float maxRadius = claimRadius0_ + claimRadiusSlope_ * kClaimMaxDepth;
   // Clusters up to kFrontTolerance [cm] in front of the impact are kept.
   constexpr float kFrontTolerance = 1.f;
-  // (in CE-E, distance, layer cluster): nearest first, CE-H before CE-E. In CE-E the clusters near a track hold much
-  // EM energy.
-  std::vector<std::tuple<bool, float, unsigned int>> candidates;
+  // (in CE-E, distance, layer cluster, position in binned): nearest first, CE-H before CE-E. In CE-E the clusters near
+  // a track hold much EM energy.
+  std::vector<std::tuple<bool, float, unsigned int, int>> candidates;
   for (auto const &[deficit, t] : sources) {
     const auto &impact = impacts[t];
     if (!impact.valid)
@@ -1367,7 +1368,7 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
         const int b = bin(side, ie, ((ip0 + dp) % nPhi + nPhi) % nPhi);
         for (int k = binStart[b]; k < binStart[b + 1]; ++k) {
           const auto &c = binned[k];
-          if (claimingTrack[c.index] >= 0)
+          if (c.claimed)
             continue;
           const float depth = c.absZ - zFront;
           if (depth < -kFrontTolerance)
@@ -1386,15 +1387,16 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
                 continue;
             }
           }
-          candidates.emplace_back(c.inCEE, dist, c.index);
+          candidates.emplace_back(c.inCEE, dist, c.index, k);
         }
       }
     std::sort(candidates.begin(), candidates.end());
     float claimed = 0.f;
-    for (auto const &[inCEE, dist, v] : candidates) {
+    for (auto const &[inCEE, dist, v, k] : candidates) {
       if (claimed >= deficit)
         break;
       claimingTrack[v] = static_cast<int>(t);
+      binned[k].claimed = true;
       claimed += layerClusters[v].energy();
     }
   }
