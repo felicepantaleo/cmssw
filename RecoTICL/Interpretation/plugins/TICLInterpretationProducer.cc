@@ -136,11 +136,18 @@ namespace {
     const unsigned int nClasses_;
   };
 
-  // Inference results of the distinct tracksters of one event: the PID, the regressed energy, or both. Two tracksters are
-  // the same when they have the same layer clusters with the same multiplicities, in the same order.
+  // Results of the distinct tracksters of one event: the principal components, the PID and the regressed energy. Two
+  // tracksters are the same when they have the same layer clusters with the same multiplicities, in the same order.
   class InferenceCache {
   public:
     using Probabilities = std::remove_cvref_t<decltype(std::declval<const Trackster &>().id_probabilities())>;
+    // The values that assignPCAtoTracksters sets.
+    struct Principal {
+      float rawEnergy, rawEmEnergy, rawPt, rawEmPt, time, timeError;
+      Trackster::Vector barycenter;
+      std::array<Trackster::Vector, 3> eigenvectors;
+      std::array<float, 3> eigenvalues, sigmas, sigmasPCA;
+    };
     struct Entry {
       std::vector<unsigned int> vertices;
       std::vector<float> multiplicities;
@@ -148,6 +155,7 @@ namespace {
       bool hasRegression = false;
       Probabilities probabilities{};
       float regressedEnergy = 0.f;
+      std::optional<Principal> principal;
     };
 
     // Index of the entry of ts; a new entry when there is none.
@@ -159,7 +167,10 @@ namespace {
         if (e.vertices == ts.vertices() && e.multiplicities == ts.vertex_multiplicity())
           return it->second;
       }
-      entries_.push_back({ts.vertices(), ts.vertex_multiplicity()});
+      Entry e;
+      e.vertices = ts.vertices();
+      e.multiplicities = ts.vertex_multiplicity();
+      entries_.push_back(std::move(e));
       index_.emplace(h, entries_.size() - 1);
       return entries_.size() - 1;
     }
@@ -181,6 +192,50 @@ namespace {
     void storeRegression(unsigned int i, const Trackster &ts) {
       entries_[i].regressedEnergy = ts.regressed_energy();
       entries_[i].hasRegression = true;
+    }
+    // Stores the principal components of ts only when applyPrincipal gives them back bit for bit.
+    void storePrincipal(unsigned int i, const Trackster &ts) {
+      auto sqrtOfSquare = [](float x) { return std::sqrt(x * x) == x; };
+      for (int k = 0; k < 3; ++k)
+        if (!sqrtOfSquare(ts.sigmas()[k]) || !sqrtOfSquare(ts.sigmasPCA()[k]))
+          return;
+      if (ts.eigenvectors(0).z() * ts.barycenter().z() < 0.0)
+        return;
+      entries_[i].principal = Principal{ts.raw_energy(),
+                                        ts.raw_em_energy(),
+                                        ts.raw_pt(),
+                                        ts.raw_em_pt(),
+                                        ts.time(),
+                                        ts.timeError(),
+                                        ts.barycenter(),
+                                        ts.eigenvectors(),
+                                        ts.eigenvalues(),
+                                        ts.sigmas(),
+                                        ts.sigmasPCA()};
+    }
+    // Sets the principal components of entry i on ts; false when the entry has none.
+    bool applyPrincipal(unsigned int i, Trackster &ts) const {
+      const auto &p = entries_[i].principal;
+      if (!p)
+        return false;
+      ts.setRawEnergy(p->rawEnergy);
+      ts.setRawEmEnergy(p->rawEmEnergy);
+      ts.setRawPt(p->rawPt);
+      ts.setRawEmPt(p->rawEmPt);
+      ts.setTimeAndError(p->time, p->timeError);
+      ts.setBarycenter(p->barycenter);
+      Eigen::Vector3f eigenvalues, sigmas, sigmasPCA;
+      Eigen::Matrix3f eigenvectors;
+      for (int k = 0; k < 3; ++k) {
+        eigenvalues[k] = p->eigenvalues[k];
+        sigmas[k] = p->sigmas[k] * p->sigmas[k];
+        sigmasPCA[k] = p->sigmasPCA[k] * p->sigmasPCA[k];
+        eigenvectors(0, k) = p->eigenvectors[k].x();
+        eigenvectors(1, k) = p->eigenvectors[k].y();
+        eigenvectors(2, k) = p->eigenvectors[k].z();
+      }
+      ts.fillPCAVariables(eigenvalues, eigenvectors, sigmas, sigmasPCA, 3, Trackster::PCAOrdering::descending);
+      return true;
     }
     // The state the inference leaves: zero for what it did not compute.
     void apply(unsigned int i, Trackster &ts) const {
@@ -241,6 +296,12 @@ private:
   // below emRawEnergyBelow with a known PID gets no regression. Tracksters with a barrel layer cluster are not changed.
   // With regressionRows, the regression does not run: regressionRows gets, per trackster, the row of its distinct
   // trackster in the regression input, or -1.
+  // assignPCAtoTracksters for the distinct tracksters without principal components in the cache; the others take them
+  // from the cache.
+  void assignCachedPCA(std::vector<Trackster> &tracksters,
+                       const std::vector<reco::CaloCluster> &layerClusters,
+                       const edm::ValueMap<std::pair<float, float>> &layerClustersTime,
+                       InferenceCache &cache) const;
   void runInference(const std::vector<reco::CaloCluster> &layerClusters,
                     std::vector<Trackster> &tracksters,
                     InferenceCache &cache,
@@ -688,6 +749,55 @@ TICLInterpretationProducer::TrackSelection TICLInterpretationProducer::selectTra
   return selection;
 }
 
+void TICLInterpretationProducer::assignCachedPCA(std::vector<Trackster> &tracksters,
+                                                 const std::vector<reco::CaloCluster> &layerClusters,
+                                                 const edm::ValueMap<std::pair<float, float>> &layerClustersTime,
+                                                 InferenceCache &cache) const {
+  const double zLimitEM = rhtools_.getPositionLayer(rhtools_.lastLayerEE()).z();
+  std::vector<Trackster> todo;
+  std::vector<unsigned int> todoIndex;
+  std::vector<bool> fromCache(tracksters.size(), false);
+  auto compute = [&]() {
+    assignPCAtoTracksters(todo, layerClusters, layerClustersTime, zLimitEM, rhtools_, true);
+    for (unsigned int k = 0; k < todo.size(); ++k)
+      tracksters[todoIndex[k]] = std::move(todo[k]);
+    todo.clear();
+    todoIndex.clear();
+  };
+  // One trackster per entry without components is computed. A trackster without layer clusters keeps its other
+  // values in assignPCAtoTracksters, so it is always computed.
+  std::vector<int> entryOf(tracksters.size(), -1);
+  std::vector<bool> queued;
+  for (unsigned int i = 0; i < tracksters.size(); ++i) {
+    if (!tracksters[i].vertices().empty()) {
+      const unsigned int e = cache.entry(tracksters[i]);
+      if (queued.size() <= e)
+        queued.resize(e + 1, false);
+      if (queued[e] || cache[e].principal) {
+        entryOf[i] = static_cast<int>(e);
+        fromCache[i] = true;
+        continue;
+      }
+      queued[e] = true;
+      entryOf[i] = static_cast<int>(e);
+    }
+    todoIndex.push_back(i);
+    todo.push_back(std::move(tracksters[i]));
+  }
+  const std::vector<unsigned int> computed = todoIndex;
+  compute();
+  for (unsigned int i : computed)
+    if (entryOf[i] >= 0)
+      cache.storePrincipal(entryOf[i], tracksters[i]);
+  // The cache does not keep components that do not come back bit for bit: such a trackster is computed.
+  for (unsigned int i = 0; i < tracksters.size(); ++i)
+    if (fromCache[i] && !cache.applyPrincipal(entryOf[i], tracksters[i])) {
+      todoIndex.push_back(i);
+      todo.push_back(std::move(tracksters[i]));
+    }
+  compute();
+}
+
 void TICLInterpretationProducer::runInference(const std::vector<reco::CaloCluster> &layerClusters,
                                               std::vector<Trackster> &tracksters,
                                               InferenceCache &cache,
@@ -839,12 +949,7 @@ TICLInterpretationProducer::Opinions TICLInterpretationProducer::makeOpinions(
   // The PID of each footprint gives the scores of its photon and neutral-hadron hypotheses.
   if (!opinions.tracksters.empty()) {
     const auto &layerClusters = allInput.layerClusters;
-    assignPCAtoTracksters(opinions.tracksters,
-                          layerClusters,
-                          allInput.layerClustersTime,
-                          rhtools_.getPositionLayer(rhtools_.lastLayerEE()).z(),
-                          rhtools_,
-                          true);
+    assignCachedPCA(opinions.tracksters, layerClusters, allInput.layerClustersTime, cache);
     runInference(layerClusters, opinions.tracksters, cache, false);
     for (auto &h : opinions.hypotheses) {
       if (h.tracksterIdx < 0)
@@ -1518,8 +1623,7 @@ void TICLInterpretationProducer::produce(edm::Event &evt, const edm::EventSetup 
   auto finalTs =
       finalTracksters(opinions, accepted, solverWeights, leftovers, claimingTrack, layerClusters, tracks.size());
   auto &result = *finalTs.tracksters;
-  assignPCAtoTracksters(
-      result, layerClusters, layerClustersTimes, rhtools_.getPositionLayer(rhtools_.lastLayerEE()).z(), rhtools_, true);
+  assignCachedPCA(result, layerClusters, layerClustersTimes, inferenceCache);
   std::vector<int> regressionRows;
   runInference(layerClusters, result, inferenceCache, true, deferRegression_ ? &regressionRows : nullptr);
   // An EM trackster below emRawEnergyBelow keeps its raw energy: the regression is not trained for it.
