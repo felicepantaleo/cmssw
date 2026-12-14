@@ -63,6 +63,7 @@ hgceeDigitizer = cms.PSet(
     hitCollection     = cms.string("HGCHitsEE"),
     digiCollection    = cms.string("HGCDigisEE"),
     NoiseGeneration_Method = cms.bool(True),
+    noiseTableFromJobSeed = cms.bool(False),
     maxSimHitsAccTime = cms.uint32(100),
     bxTime            = cms.double(25),
     eVPerEleHolePair = cms.double(eV_per_eh_pair),
@@ -94,6 +95,7 @@ hgchefrontDigitizer = cms.PSet(
     hitCollection     = cms.string("HGCHitsHEfront"),
     digiCollection    = cms.string("HGCDigisHEfront"),
     NoiseGeneration_Method = cms.bool(True),
+    noiseTableFromJobSeed = cms.bool(False),
     maxSimHitsAccTime = cms.uint32(100),
     bxTime            = cms.double(25),
     tofDelay          = cms.double(-11),
@@ -124,6 +126,7 @@ hgchebackDigitizer = cms.PSet(
     hitCollection     = cms.string("HGCHitsHEback"),
     digiCollection    = cms.string("HGCDigisHEback"),
     NoiseGeneration_Method = cms.bool(True),
+    noiseTableFromJobSeed = cms.bool(False),
     maxSimHitsAccTime = cms.uint32(100),
     bxTime            = cms.double(25),
     tofDelay          = cms.double(-14),
@@ -165,6 +168,7 @@ hfnoseDigitizer = cms.PSet(
     hitCollection     = cms.string("HFNoseHits"),
     digiCollection    = cms.string("HFNoseDigis"),
     NoiseGeneration_Method = cms.bool(True),
+    noiseTableFromJobSeed = cms.bool(False),
     maxSimHitsAccTime = cms.uint32(100),
     bxTime            = cms.double(25),
     eVPerEleHolePair = cms.double(eV_per_eh_pair),
@@ -199,6 +203,11 @@ phase2_hgcalV19.toModify(hgchefrontDigitizer.digiCfg, mipChargeScale = cms.vdoub
 from Configuration.ProcessModifiers.premix_stage1_cff import premix_stage1
 for _m in [hgceeDigitizer, hgchefrontDigitizer, hgchebackDigitizer, hfnoseDigitizer]:
     premix_stage1.toModify(_m, premixStage1 = True)
+
+# with event-seeded random numbers, every stream gets the same noise table
+from Configuration.ProcessModifiers.eventSeededRandomNumbers_cff import eventSeededRandomNumbers
+for _m in [hgceeDigitizer, hgchefrontDigitizer, hgchebackDigitizer, hfnoseDigitizer]:
+    eventSeededRandomNumbers.toModify(_m, noiseTableFromJobSeed = True)
 
 #function to set noise to aged HGCal
 endOfLifeCCEs = [0.5, 0.5, 0.7] # this is to be deprecated
