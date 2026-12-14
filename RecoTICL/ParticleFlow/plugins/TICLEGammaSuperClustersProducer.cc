@@ -56,6 +56,7 @@
 #include "Geometry/Records/interface/CaloGeometryRecord.h"
 #include "PhysicsTools/ONNXRuntime/interface/ONNXRuntime.h"
 #include "RecoLocalCalo/HGCalRecAlgos/interface/TICLGeomTools.h"
+#include "RecoTICL/Common/interface/LayerClusterHit.h"
 #include "RecoTICL/Interpretation/interface/AssignmentMaps.h"
 #include "RecoTICL/ParticleFlow/interface/EGammaSuperClusterFeatures.h"
 
@@ -404,7 +405,7 @@ void TICLEGammaSuperClustersProducer::produce(edm::Event &evt, const edm::EventS
     input[0].reserve(passing.size() * egsc::kNScoreFeatures);
     // Layer of a layer cluster in the TICLLayerTiles of TICLLayerTileProducer, -1 in the barrel.
     auto tileLayer = [&](unsigned int k) {
-      const auto id = layerClusters[k].hitsAndFractions()[0].first;
+      const auto id = ticl::layerClusterHit(layerClusters[k]);
       if (tools_.isBarrel(id))
         return -1;
       return static_cast<int>(tools_.getLayerWithOffset(id) + tools_.lastLayer() * ((tools_.zside(id) + 1) >> 1)) - 1;

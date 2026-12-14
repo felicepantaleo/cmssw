@@ -15,6 +15,7 @@
 <use name="PhysicsTools/ONNXRuntime"/>
 <use name="RecoLocalCalo/HGCalRecAlgos"/>
 <use name="RecoParticleFlow/PFProducer"/>
+<use name="RecoTICL/Common"/>
 <use name="RecoTICL/Interpretation"/>
 <use name="RecoTICL/ParticleFlow"/>
 <library file="*.cc" name="RecoTICLParticleFlowPlugins">
