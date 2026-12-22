@@ -97,6 +97,10 @@ private:
   bool buildCandidateTracksters_ = false;
   CandidateTrackstersParameters candidateTrackstersParameters_;
   std::vector<edm::EDGetTokenT<std::vector<Trackster>>> subClusters_tokens_;
+  // Moves of layer clusters from HeldAssignmentProducer (layer cluster, kept candidate index), applied to the
+  // candidate fractions before the candidate tracksters.
+  bool moveHeldLayerClusters_ = false;
+  edm::EDGetTokenT<std::vector<int>> movedLayerCluster_token_, moveDestination_token_;
   edm::EDGetTokenT<edm::ValueMap<std::pair<float, float>>> layerClustersTime_token_;
   edm::ESGetToken<TICLGeomHost, CaloGeometryRecord> ticlGeomToken_;
   ticlgeom::Tools rhtools_;
@@ -274,6 +278,21 @@ namespace {
         throw cms::Exception("LogicError")
             << "TICLCandidateArbitrationProducer: " << name << " holds the trackster " << idx << " of " << nTracksters;
   }
+
+  // The layer cluster leaves every candidate and goes whole to the kept candidate `destination`.
+  void moveLayerCluster(int layerCluster,
+                        int destination,
+                        std::size_t nLayerClusters,
+                        const std::vector<unsigned int> &kept,
+                        std::vector<std::map<unsigned int, float>> &fractions) {
+    if (layerCluster < 0 || static_cast<std::size_t>(layerCluster) >= nLayerClusters || destination < 0 ||
+        destination >= static_cast<int>(kept.size()))
+      throw cms::Exception("HeldAssignment")
+          << "move of layer cluster " << layerCluster << " to candidate " << destination << " is out of range";
+    for (auto &frac : fractions)
+      frac.erase(layerCluster);
+    fractions[kept[destination]][layerCluster] = 1.f;
+  }
 }  // namespace
 
 std::unique_ptr<TICLArbitrationModels> TICLCandidateArbitrationProducer::initializeGlobalCache(
@@ -383,6 +402,13 @@ TICLCandidateArbitrationProducer::TICLCandidateArbitrationProducer(const edm::Pa
   if (assignment != "none" && assignment != "nearest" && assignment != "energyShare")
     throw cms::Exception("Configuration") << "candidateTracksters.assignment must be none, nearest or energyShare";
   buildCandidateTracksters_ = assignment != "none";
+  if (const auto &moves = ps.getParameter<edm::InputTag>("heldAssignment"); !moves.label().empty()) {
+    if (!buildCandidateTracksters_)
+      throw cms::Exception("Configuration") << "heldAssignment requires candidateTracksters";
+    moveHeldLayerClusters_ = true;
+    movedLayerCluster_token_ = consumes(edm::InputTag(moves.label(), "layerCluster", moves.process()));
+    moveDestination_token_ = consumes(edm::InputTag(moves.label(), "candidate", moves.process()));
+  }
   if (buildCandidateTracksters_) {
     candidateTrackstersParameters_ = {
         .nearest = assignment == "nearest",
@@ -905,16 +931,30 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
           ++nSubClusters;
         }
     }
-    const auto fractions = candidateLayerClusterFractions(candidates,
-                                                          tracksters_h.id(),
-                                                          tracksters,
-                                                          trackToTrackster,
-                                                          trackMode,
-                                                          layerClusters,
-                                                          impactOf,
-                                                          candidateTrackstersParameters_,
-                                                          correctedMomentum,
-                                                          subClusterOf);
+    auto fractions = candidateLayerClusterFractions(candidates,
+                                                    tracksters_h.id(),
+                                                    tracksters,
+                                                    trackToTrackster,
+                                                    trackMode,
+                                                    layerClusters,
+                                                    impactOf,
+                                                    candidateTrackstersParameters_,
+                                                    correctedMomentum,
+                                                    subClusterOf);
+    if (moveHeldLayerClusters_) {
+      // The candidates that the chain keeps (a track or a layer cluster), in order: the index that a move names.
+      std::vector<unsigned int> kept;
+      for (unsigned int c = 0; c < candidates.size(); ++c)
+        if (candidates[c].trackPtr().isNonnull() ||
+            std::any_of(fractions[c].begin(), fractions[c].end(), [](auto const &lf) { return lf.second > 0.f; }))
+          kept.push_back(c);
+      auto const &moved = evt.get(movedLayerCluster_token_);
+      auto const &destination = evt.get(moveDestination_token_);
+      if (moved.size() != destination.size())
+        throw cms::Exception("HeldAssignment") << "the lists of moves have different sizes";
+      for (std::size_t i = 0; i < moved.size(); ++i)
+        moveLayerCluster(moved[i], destination[i], layerClusters.size(), kept, fractions);
+    }
     std::vector<int> candidateIndex;
     auto candidateTracksters =
         std::make_unique<std::vector<Trackster>>(tracksterOfFractions(fractions, candidateIndex));
@@ -1097,6 +1137,11 @@ void TICLCandidateArbitrationProducer::fillDescriptions(edm::ConfigurationDescri
   desc.add<edm::InputTag>("interpretations", edm::InputTag("ticlTracksterInterpretations"))
       ->setComment("Final tracksters and assignment maps of TICLInterpretationProducer.");
   desc.add<edm::InputTag>("tracks", edm::InputTag("generalTracks"));
+  desc.add<edm::InputTag>("heldAssignment", edm::InputTag(""))
+      ->setComment(
+          "Moves of held layer clusters of HeldAssignmentProducer, applied to the candidate fractions before the "
+          "candidate tracksters. The moves must come from the candidates of a copy of this module without "
+          "moves. Empty: off.");
   edm::ParameterSetDescription candidateTracksters;
   candidateTracksters.add<std::string>("assignment", "nearest")
       ->setComment("none, nearest (a shared layer cluster goes to one candidate) or energyShare.");
