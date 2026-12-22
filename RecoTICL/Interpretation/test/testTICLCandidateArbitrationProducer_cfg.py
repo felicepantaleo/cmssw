@@ -16,6 +16,11 @@ _bad = {
     "badAssignment": dict(candidateTracksters=dict(assignment="nearestTrack")),
     "photonScoreWithoutProducts": dict(photonMinScore=0.35),
     "unreliableTrackZeroFraction": dict(correctUnreliableTracks=True, unreliableTrackMaxDepositFraction=0.),
+    "heldAssignmentWithoutCandidateTracksters": dict(heldAssignment="ticlHeldAssignment",
+                                                     candidateTracksters=dict(assignment="none")),
+    "profileLengthWithoutRadius": dict(candidateTracksters=dict(profileLength=0.7, radius0=0.)),
+    "wholeFractionAboveOne": dict(candidateTracksters=dict(wholeFraction=1.1)),
+    "wholeFractionWithoutSubClusters": dict(candidateTracksters=dict(wholeFraction=0.7, subClusters=[])),
 }
 _args = [a for a in sys.argv if a in _bad]
 if _args:
@@ -31,6 +36,9 @@ else:
                                                      eGammaScore=cms.InputTag("ticlEGammaSuperClusters", "tracksterScore"),
                                                      eGammaTracksters="ticlEGammaTracksters"),
         "arbitrationUnreliableTracks": _arbitration.clone(correctUnreliableTracks=True, jetResidualFromRawDeposit=True),
+        "arbitrationProfileAndWhole": _arbitration.clone(candidateTracksters=dict(budgetScale=2., radius0=5.,
+                                                                                 profileLength=0.7, wholeFraction=0.7)),
+        "arbitrationHeldAssignment": _arbitration.clone(heldAssignment="ticlHeldAssignment"),
     }
 process.p = cms.Path()
 for label, module in modules.items():

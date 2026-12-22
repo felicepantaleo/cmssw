@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -40,10 +41,12 @@ namespace ticl::heldAssignment {
 
   // The pairs of a range of held layer clusters, ordered by layer cluster and then by distance.
   struct Batch {
+    int64_t groups = 0;           // number of layer clusters in the range
     std::vector<int64_t> group;   // position of the layer cluster in the range
     std::vector<int> candidate;   // candidate of the pair
     std::vector<float> features;  // [pairs, kFeatures], row-major
     void clear() {
+      groups = 0;
       group.clear();
       candidate.clear();
       features.clear();
@@ -59,17 +62,23 @@ namespace ticl::heldAssignment {
   // The state of one event for the features. It keeps a reference to the inputs: they must outlive it.
   class Features {
   public:
+    // Throws when the columns of a group have different sizes, a holder is out of range, a held layer cluster has a
+    // position that is not finite, or the held layer clusters are too far apart for the cell grid.
     explicit Features(Inputs const& inputs);
+    Features(Inputs&&) = delete;
 
     // The held layer clusters, in increasing order.
     std::vector<int> const& heldLayerClusters() const { return held_; }
 
-    // Fills the pairs and the features of the held layer clusters [first, last) of heldLayerClusters().
-    void fill(std::size_t first, std::size_t last, Batch& batch) const;
+    // Fills the pairs and the features of the held layer clusters [first, end) of heldLayerClusters() and returns
+    // end. The range stops at last, or before the layer cluster whose pairs would make the batch larger than maxPairs;
+    // a batch without pairs takes the next layer cluster with all its pairs.
+    std::size_t fill(std::size_t first, std::size_t last, std::size_t maxPairs, Batch& batch) const;
 
-    // Appends the moves of the held layer clusters [first, last): a layer cluster moves whole to the pair with the
-    // highest probability, when that probability is above the probability of "none" (one value per layer cluster of
-    // the range), is at least minConfidence, and the layer cluster is not already whole in that candidate.
+    // Appends the moves of the held layer clusters of the batch that fill() made from first: a layer cluster moves
+    // whole to the pair with the highest probability, when that probability is above the probability of "none" (one
+    // value per layer cluster of the range), is at least minConfidence, and the layer cluster is not already whole in
+    // that candidate.
     void selectMoves(std::size_t first,
                      Batch const& batch,
                      std::span<const float> pairProbability,
@@ -107,6 +116,23 @@ namespace ticl::heldAssignment {
     std::array<double, 3> cellOrigin_{};
     std::vector<uint32_t> cellStart_, cellContent_;
   };
+
+  // Appends the signature of one candidate: the key of its track plus 1 (0 for trackKey -1), the number of its layer
+  // clusters with a fraction above 0 and the sum of their indices (unsigned wrap).
+  void appendCandidateSignature(int trackKey,
+                                std::map<unsigned int, float> const& fractions,
+                                std::vector<unsigned int>& signature);
+
+  // Applies the moves to the layer cluster fractions of the candidates: movedLayerCluster[i] leaves every candidate and
+  // goes whole to the candidate destination[i]. A destination is an index in the list of the kept candidates: the
+  // candidates with a track (trackKey not -1) or with a fraction above 0. Throws when signature is not the signature
+  // of the kept candidates, or when a move is out of range.
+  void applyMoves(std::vector<std::map<unsigned int, float>>& fractions,
+                  std::span<const int> trackKey,
+                  std::span<const int> movedLayerCluster,
+                  std::span<const int> destination,
+                  std::span<const unsigned int> signature,
+                  std::size_t nLayerClusters);
 
 }  // namespace ticl::heldAssignment
 

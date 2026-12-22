@@ -1,37 +1,37 @@
-<use name="CommonTools/Utils"/>
-<use name="DataFormats/CaloRecHit"/>
-<use name="DataFormats/Common"/>
-<use name="DataFormats/GeometrySurface"/>
-<use name="DataFormats/GeometryVector"/>
-<use name="DataFormats/GsfTrackReco"/>
-<use name="DataFormats/HGCalReco"/>
-<use name="DataFormats/Math"/>
-<use name="DataFormats/MuonReco"/>
-<use name="DataFormats/ParticleFlowCandidate"/>
-<use name="DataFormats/TrackReco"/>
-<use name="DataFormats/VertexReco"/>
-<use name="FWCore/Framework"/>
-<use name="FWCore/MessageLogger"/>
-<use name="FWCore/ParameterSet"/>
-<use name="FWCore/PluginManager"/>
-<use name="FWCore/Utilities"/>
-<use name="Geometry/CommonTopologies" source_only="1"/>
-<use name="Geometry/HGCalCommonData"/>
-<use name="Geometry/Records"/>
-<use name="HeterogeneousCore/AlpakaInterface"/>
-<use name="MagneticField/Engine"/>
-<use name="MagneticField/Records"/>
-<use name="PhysicsTools/ONNXRuntime"/>
-<use name="RecoLocalCalo/HGCalRecAlgos"/>
-<use name="RecoParticleFlow/PFProducer"/>
-<use name="RecoTICL/Common"/>
-<use name="RecoTICL/Inference"/>
-<use name="RecoTICL/Interpretation"/>
-<use name="RecoTICL/Linking"/>
-<use name="TrackingTools/GeomPropagators"/>
-<use name="TrackingTools/Records"/>
-<use name="TrackingTools/TrajectoryState"/>
 <library file="*.cc" name="RecoTICLInterpretationPlugins">
+  <use name="CommonTools/Utils"/>
+  <use name="DataFormats/CaloRecHit"/>
+  <use name="DataFormats/Common"/>
+  <use name="DataFormats/GeometrySurface"/>
+  <use name="DataFormats/GeometryVector"/>
+  <use name="DataFormats/GsfTrackReco"/>
+  <use name="DataFormats/HGCalReco"/>
+  <use name="DataFormats/Math"/>
+  <use name="DataFormats/MuonReco"/>
+  <use name="DataFormats/ParticleFlowCandidate"/>
+  <use name="DataFormats/TrackReco"/>
+  <use name="DataFormats/VertexReco"/>
+  <use name="FWCore/Framework"/>
+  <use name="FWCore/MessageLogger"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/PluginManager"/>
+  <use name="FWCore/Utilities"/>
+  <use name="Geometry/CommonTopologies" source_only="1"/>
+  <use name="Geometry/HGCalCommonData"/>
+  <use name="Geometry/Records"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/Records"/>
+  <use name="PhysicsTools/ONNXRuntime"/>
+  <use name="RecoLocalCalo/HGCalRecAlgos"/>
+  <use name="RecoParticleFlow/PFProducer"/>
+  <use name="RecoTICL/Common"/>
+  <use name="RecoTICL/Inference"/>
+  <use name="RecoTICL/Interpretation"/>
+  <use name="RecoTICL/Linking"/>
+  <use name="TrackingTools/GeomPropagators"/>
+  <use name="TrackingTools/Records"/>
+  <use name="TrackingTools/TrajectoryState"/>
   <flags EDM_PLUGIN="1"/>
 </library>
 
@@ -39,10 +39,26 @@
   <use name="alpaka"/>
   <use name="pytorch-cuda" for="alpaka/cuda"/>
   <use name="pytorch-rocm" for="alpaka/rocm"/>
+  <use name="DataFormats/CaloRecHit"/>
+  <use name="DataFormats/Common"/>
   <use name="DataFormats/DetId"/>
+  <use name="DataFormats/HGCalReco"/>
+  <use name="DataFormats/TrackReco"/>
+  <use name="FWCore/Framework"/>
+  <use name="FWCore/ParameterSet"/>
+  <use name="FWCore/Utilities"/>
+  <use name="Geometry/HGCalCommonData"/>
+  <use name="Geometry/Records"/>
   <use name="HeterogeneousCore/AlpakaCore"/>
+  <use name="HeterogeneousCore/AlpakaInterface"/>
+  <use name="MagneticField/Engine"/>
+  <use name="MagneticField/Records"/>
   <use name="PhysicsTools/PyTorch"/>
   <use name="PhysicsTools/PyTorchAlpaka"/>
+  <use name="RecoTICL/Common"/>
+  <use name="RecoTICL/Interpretation"/>
+  <use name="TrackingTools/GeomPropagators"/>
+  <use name="TrackingTools/Records"/>
   <flags ALPAKA_BACKENDS="1"/>
   <flags EDM_PLUGIN="1"/>
 </library>

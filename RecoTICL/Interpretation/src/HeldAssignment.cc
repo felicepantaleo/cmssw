@@ -3,14 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <initializer_list>
 #include <numeric>
 #include <utility>
 
 #include "DataFormats/Math/interface/libminifloat.h"
 #include "FWCore/Utilities/interface/Exception.h"
 
-// The arithmetic is in double precision, and in single precision where both operands are single, as in the code that
-// made the training inputs. Sums run in the order of the inputs.
+// The arithmetic is in double precision, and in single precision where both operands are single. The sums over the
+// holders run in the order of the inputs; the sums over the neighbours run in the order of the cells.
 namespace {
   constexpr double kReach = 15.;  // largest distance of a layer cluster from the axis of a candidate, cm
   constexpr double kMinPt = 0.5;  // smallest pT of a candidate that takes layer clusters, GeV
@@ -19,12 +20,12 @@ namespace {
   constexpr double kSpeedOfLight = 29.9792458;  // cm/ns
   constexpr int kDepthBins = 64;                // bins of 6 cm in |z| from 320 cm
   constexpr std::array<double, 3> kDepthQuantiles{{0.1, 0.5, 0.9}};
+  constexpr double kMaxCells = 1e7;  // largest number of cells of the grid of the held layer clusters
 
   double sign(double v) { return (v > 0.) - (v < 0.); }
   double squared(double v) { return v * v; }
 
-  // a - b c in single precision with the product rounded before the subtraction (no fused multiply-add), as in the
-  // code that made the training inputs.
+  // a - b c in single precision with the product rounded before the subtraction (no fused multiply-add).
   float subtractProduct(float a, float b, float c) {
     volatile float product = b * c;
     return a - product;
@@ -40,6 +41,41 @@ namespace ticl::heldAssignment {
   Features::Features(Inputs const& in)
       : in_(in), nL_(in.lcEnergy.size()), nC_(in.candidateEnergy.size()), nT_(in.tsRawEnergy.size()) {
     const auto nH = in.holderCandidate.size();
+    auto sameSize = [](std::size_t size, std::initializer_list<std::size_t> columns, const char* group) {
+      if (std::any_of(columns.begin(), columns.end(), [size](std::size_t column) { return column != size; }))
+        throw cms::Exception("HeldAssignment") << "the columns of the " << group << " have different sizes";
+    };
+    sameSize(nL_,
+             {in.lcX.size(),
+              in.lcY.size(),
+              in.lcZ.size(),
+              in.lcTime.size(),
+              in.lcTimeError.size(),
+              in.lcCells.size(),
+              in.lcHadronic.size(),
+              in.lcSilicon.size(),
+              in.lcUsable.size(),
+              in.lcTrackster.size()},
+             "layer clusters");
+    sameSize(nT_,
+             {in.tsRawEmEnergy.size(),
+              in.tsX.size(),
+              in.tsY.size(),
+              in.tsZ.size(),
+              in.tsEmProbability.size(),
+              in.tsHadProbability.size()},
+             "tracksters");
+    sameSize(in.trackKey.size(),
+             {in.trackP.size(),
+              in.trackPError.size(),
+              in.trackX.size(),
+              in.trackY.size(),
+              in.trackZ.size(),
+              in.trackDxDz.size(),
+              in.trackDyDz.size()},
+             "tracks");
+    sameSize(nC_, {in.candidatePt.size(), in.candidatePdgId.size(), in.candidateTrack.size()}, "candidates");
+    sameSize(nH, {in.holderLayerCluster.size(), in.holderFraction.size()}, "holders");
     e_.assign(in.lcEnergy.begin(), in.lcEnergy.end());
     x_.assign(in.lcX.begin(), in.lcX.end());
     y_.assign(in.lcY.begin(), in.lcY.end());
@@ -56,7 +92,11 @@ namespace ticl::heldAssignment {
         time_[l] = in.lcTime[l] - std::sqrt(x_[l] * x_[l] + y_[l] * y_[l] + z_[l] * z_[l]) / kSpeedOfLight;
         timeInverseVariance_[l] = 1. / squared(std::max(error, .02));
       }
-      depthBin_[l] = static_cast<uint8_t>(std::clamp(std::floor((std::abs(z_[l]) - 320.) / 6.), 0., kDepthBins - 1.));
+      // a position that is not finite is refused below for a held layer cluster
+      depthBin_[l] =
+          std::isfinite(z_[l])
+              ? static_cast<uint8_t>(std::clamp(std::floor((std::abs(z_[l]) - 320.) / 6.), 0., kDepthBins - 1.))
+              : 0;
     }
 
     // Sums over the holders of each candidate.
@@ -89,8 +129,11 @@ namespace ticl::heldAssignment {
       ++holderStart_[l + 1];
     }
     for (std::size_t l = 0; l < nL_; ++l) {
-      if (holderStart_[l + 1] > 0)
-        held_.push_back(l);
+      if (holderStart_[l + 1] > 0) {
+        if (!std::isfinite(x_[l]) || !std::isfinite(y_[l]) || !std::isfinite(z_[l]))
+          throw cms::Exception("HeldAssignment") << "the position of the held layer cluster " << l << " is not finite";
+        held_.push_back(static_cast<int>(l));
+      }
       holderStart_[l + 1] += holderStart_[l];
     }
     holderOrder_.resize(nH);
@@ -170,7 +213,9 @@ namespace ticl::heldAssignment {
     for (auto& energy : tracksterHeldEnergy_)
       energy = std::max(energy, 1e-9);
 
-    // Depth of each candidate: |z| where the cumulative energy of its layer clusters reaches 10, 50 and 90%.
+    // Depth of each candidate: |z| where the cumulative energy of its layer clusters reaches 10, 50 and 90%. A
+    // candidate without layer clusters has no depth of its own: it gets the largest |z| of the previous candidate that
+    // has layer clusters, or the smallest |z| of the first one when there is no previous one.
     depth_.assign(nC_, {{0., 0., 0.}});
     if (nH > 0) {
       std::vector<uint32_t> order(nH);
@@ -208,8 +253,14 @@ namespace ticl::heldAssignment {
           high[d] = k == 0 ? point[d] : std::max(high[d], point[d]);
         }
       }
+      std::array<double, 3> cells;
       for (int d = 0; d < 3; ++d)
-        cells_[d] = static_cast<int>((high[d] - cellOrigin_[d]) / kRadius) + 1;
+        cells[d] = std::floor((high[d] - cellOrigin_[d]) / kRadius) + 1.;
+      if (cells[0] * cells[1] * cells[2] > kMaxCells)
+        throw cms::Exception("HeldAssignment") << "the held layer clusters need " << cells[0] << " x " << cells[1]
+                                               << " x " << cells[2] << " cells, more than " << kMaxCells;
+      for (int d = 0; d < 3; ++d)
+        cells_[d] = static_cast<int>(cells[d]);
       auto cellOf = [&](int l) {
         const auto i = static_cast<std::size_t>((x_[l] - cellOrigin_[0]) / kRadius);
         const auto j = static_cast<std::size_t>((y_[l] - cellOrigin_[1]) / kRadius);
@@ -239,11 +290,11 @@ namespace ticl::heldAssignment {
     return it == tracksterEnergyInCandidate_.end() ? 0. : it->second / tracksterHeldEnergy_[trackster];
   }
 
-  void Features::fill(std::size_t first, std::size_t last, Batch& batch) const {
+  std::size_t Features::fill(std::size_t first, std::size_t last, std::size_t maxPairs, Batch& batch) const {
     batch.clear();
     std::vector<std::pair<double, int>> near;  // distance from the axis, candidate
-    // Energy of the neighbours of the layer cluster in each candidate: sum, sum weighted by the inverse squared
-    // distance, and the smallest distance of a neighbour of which the candidate holds more than 30%.
+    // Energy of the neighbours of the layer cluster in each candidate: sum, sum weighted by 1 / (distance + 0.5 cm)^2,
+    // and the smallest distance of a neighbour of which the candidate holds more than 30%.
     std::vector<double> nearEnergy(nC_, 0.), nearDensity(nC_, 0.), nearDistance(nC_, kRadius);
     std::vector<int> touched;
     std::vector<double> held, own, share;
@@ -255,7 +306,9 @@ namespace ticl::heldAssignment {
                  : -1.;
     };
 
-    for (std::size_t i = first; i < last; ++i) {
+    std::size_t end = first;
+    for (; end < last; ++end) {
+      const std::size_t i = end;
       const int l = held_[i];
       const double e = e_[l], x = x_[l], y = y_[l], z = z_[l];
 
@@ -272,8 +325,10 @@ namespace ticl::heldAssignment {
         }
       if (near.empty())
         continue;
-      std::stable_sort(near.begin(), near.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
       const std::size_t n = near.size();
+      if (!batch.group.empty() && batch.group.size() + n > maxPairs)
+        break;
+      std::stable_sort(near.begin(), near.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
 
       // Held neighbours of the layer cluster.
       double neighbourEnergy = 0., neighbourDensity = 0.;
@@ -356,7 +411,7 @@ namespace ticl::heldAssignment {
         const double energyAtDepth = depthEnergy[bin] + (bin > 0 ? depthEnergy[bin - 1] : 0.) +
                                      (bin < kDepthBins - 1 ? depthEnergy[bin + 1] : 0.) - own[k];
         const double rms = std::sqrt(std::max(spread_[c] - own[k] * (d * d), 0.) / std::max(rest, 1e-6));
-        // rival: the candidate with the next distance; for the nearest candidate, the second one
+        // rival: the nearest candidate; for the nearest candidate, the second one
         const bool hasRival = n > 1;
         const std::size_t rival = k == 0 ? std::min<std::size_t>(1, n - 1) : 0;
         const int r = near[rival].second;
@@ -443,6 +498,8 @@ namespace ticl::heldAssignment {
       }
       touched.clear();
     }
+    batch.groups = static_cast<int64_t>(end - first);
+    return end;
   }
 
   void Features::selectMoves(std::size_t first,
@@ -454,6 +511,9 @@ namespace ticl::heldAssignment {
     const std::size_t n = batch.group.size();
     if (pairProbability.size() != n)
       throw cms::Exception("HeldAssignment") << "the model gave " << pairProbability.size() << " pairs, not " << n;
+    if (noneProbability.size() != static_cast<std::size_t>(batch.groups))
+      throw cms::Exception("HeldAssignment")
+          << "the model gave " << noneProbability.size() << " layer clusters, not " << batch.groups;
     for (std::size_t k = 0; k < n;) {
       const auto group = batch.group[k];
       std::size_t best = k;
@@ -473,6 +533,62 @@ namespace ticl::heldAssignment {
       }
       if (batch.candidate[best] != whole)
         moves.push_back({l, batch.candidate[best], confidence});
+    }
+  }
+
+  void appendCandidateSignature(int trackKey,
+                                std::map<unsigned int, float> const& fractions,
+                                std::vector<unsigned int>& signature) {
+    unsigned int n = 0, sum = 0;
+    for (auto const& [layerCluster, fraction] : fractions)
+      if (fraction > 0.f) {
+        ++n;
+        sum += layerCluster;
+      }
+    signature.insert(signature.end(), {static_cast<unsigned int>(trackKey + 1), n, sum});
+  }
+
+  void applyMoves(std::vector<std::map<unsigned int, float>>& fractions,
+                  std::span<const int> trackKey,
+                  std::span<const int> movedLayerCluster,
+                  std::span<const int> destination,
+                  std::span<const unsigned int> signature,
+                  std::size_t nLayerClusters) {
+    if (trackKey.size() != fractions.size())
+      throw cms::Exception("HeldAssignment")
+          << trackKey.size() << " track keys for " << fractions.size() << " candidates";
+    if (movedLayerCluster.size() != destination.size())
+      throw cms::Exception("HeldAssignment") << "the lists of moves have different sizes";
+
+    std::vector<unsigned int> kept, keptSignature;
+    for (unsigned int c = 0; c < fractions.size(); ++c)
+      if (trackKey[c] >= 0 ||
+          std::any_of(fractions[c].begin(), fractions[c].end(), [](auto const& lf) { return lf.second > 0.f; })) {
+        kept.push_back(c);
+        appendCandidateSignature(trackKey[c], fractions[c], keptSignature);
+      }
+    if (!std::equal(keptSignature.begin(), keptSignature.end(), signature.begin(), signature.end())) {
+      const auto [mine, theirs] =
+          std::mismatch(keptSignature.begin(), keptSignature.end(), signature.begin(), signature.end());
+      throw cms::Exception("HeldAssignment")
+          << "the moves were made for another list of candidates: this list has " << kept.size()
+          << " candidates, the list of the moves has " << signature.size() / 3
+          << "; the first candidate that differs is " << (mine - keptSignature.begin()) / 3
+          << ". The module that gives the candidates to HeldAssignmentProducer must have the configuration and the "
+             "inputs of this module, without the moves.";
+    }
+
+    for (std::size_t i = 0; i < movedLayerCluster.size(); ++i) {
+      const int layerCluster = movedLayerCluster[i];
+      if (layerCluster < 0 || static_cast<std::size_t>(layerCluster) >= nLayerClusters)
+        throw cms::Exception("HeldAssignment")
+            << "move " << i << ": the layer cluster " << layerCluster << " is out of range (" << nLayerClusters << ")";
+      if (destination[i] < 0 || static_cast<std::size_t>(destination[i]) >= kept.size())
+        throw cms::Exception("HeldAssignment") << "move " << i << ": the destination candidate " << destination[i]
+                                               << " is out of range (" << kept.size() << ")";
+      for (auto& candidateFractions : fractions)
+        candidateFractions.erase(layerCluster);
+      fractions[kept[destination[i]]][layerCluster] = 1.f;
     }
   }
 

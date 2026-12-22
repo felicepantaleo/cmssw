@@ -33,7 +33,8 @@ namespace ticl {
     float budgetScale = 0.f;
     ExpectedDeposit deposit{0.67f, 0.04f, 0.2f, 1.5f};
     // Transverse length [cm] at the HGCAL front of an exponential shower profile, which grows as the radius. The track
-    // with the largest expected energy density at a layer cluster takes it first. 0: the nearest track takes it first.
+    // with the smallest distance / length - ln(expected deposit [GeV], at least 0.1) takes a layer cluster first. 0:
+    // the nearest track takes it first.
     float profileLength = 0.f;
     // A sub-cluster goes whole to a track that is the nearest one, within its radius, for at least wholeFraction of
     // the energy, when the budget of the track allows it. 0: off.
@@ -124,7 +125,7 @@ namespace ticl {
                                                                         : candidates[c].trackPtr()->p();
     };
     // Proposals (key, contested index, candidate) within the track radius, smallest key first; and the nearest track.
-    // The key is the distance, or with profileLength minus the logarithm of the expected energy density.
+    // The key is the distance, or with profileLength distance / length - ln(expected deposit [GeV], at least 0.1).
     std::vector<std::tuple<float, unsigned int, unsigned int>> proposals;
     std::vector<int> nearestTrack(contested.size(), -1);
     for (unsigned int i = 0; i < contested.size(); ++i) {

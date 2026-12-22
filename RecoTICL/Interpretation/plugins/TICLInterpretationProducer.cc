@@ -420,12 +420,12 @@ private:
   // cap, the tracks of a jet together claim at most the expected deposit of the jet minus its footprint.
   const bool claimJetLocalDeficit_;
   const bool claimJetLocalDeficitCapped_;
-  // A track takes no layer cluster of a leftover at or above this raw energy [GeV] whose barycenter is outside the
-  // claim radius. 0: off.
+  // A track takes no layer cluster of a leftover at or above this raw energy [GeV] when the barycenter of the input
+  // trackster of the leftover is outside the claim radius. 0: off.
   const float claimProtectNeutralEnergy_;
-  // Claim of whole hadronic leftovers: radius radius0 + radiusSlope x depth around the track (radius0 0: off), max
-  // raw energy of the track over its expected deposit, max raw energy [GeV] of a leftover, and max fraction of the
-  // raw energy of a hadronic leftover in CE-E.
+  // Claim of whole hadronic leftovers: radius radius0 + radiusSlope x depth around the track for the barycenter of
+  // the input trackster of the leftover (radius0 0: off), max raw energy of the track over its expected deposit, max
+  // raw energy [GeV] of a leftover, and max fraction of the raw energy of a hadronic leftover in CE-E.
   const float claimWholeRadius0_;
   const float claimWholeRadiusSlope_;
   const float claimWholeDepositScale_;
@@ -546,6 +546,14 @@ TICLInterpretationProducer::TICLInterpretationProducer(const edm::ParameterSet &
     throw cms::Exception("Configuration") << "neutralModelThreshold must be in (0, 1)";
   if (!(claimProtectEMThreshold_ >= 0.f && claimProtectEMThreshold_ <= 1.f))
     throw cms::Exception("Configuration") << "arbitrationTrackClaimProtectEMThreshold must be in [0, 1]";
+  if (!(claimWholeRadius0_ >= 0.f) || !(claimWholeRadiusSlope_ >= 0.f) || !(claimWholeDepositScale_ >= 0.f))
+    throw cms::Exception("Configuration")
+        << "track claim of whole leftovers: radius0 >= 0, radiusSlope >= 0 and depositScale >= 0 are required";
+  if (!(claimWholeMaxEmFraction_ >= 0.f && claimWholeMaxEmFraction_ <= 1.f))
+    throw cms::Exception("Configuration") << "arbitrationTrackClaimWholeMaxEmFraction must be in [0, 1]";
+  if (claimJetLocalDeficitCapped_ && !claimJetLocalDeficit_)
+    throw cms::Exception("Configuration")
+        << "arbitrationTrackClaimJetLocalDeficitCapped requires arbitrationTrackClaimJetLocalDeficit";
 
   auto makeAlgo = [&](const char *name) {
     const auto pset = ps.getParameter<edm::ParameterSet>(name);
@@ -1236,8 +1244,8 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
     }
   }
   if (!wholeSources.empty()) {
-    // Whole leftovers, highest momentum first and nearest barycenter first. The energy that the track claimed above
-    // counts.
+    // Whole leftovers, highest momentum first and nearest barycenter of the input trackster first. The energy that
+    // the track claimed above counts.
     std::sort(wholeSources.begin(), wholeSources.end(), higherMomentum);
     std::vector<bool> inPool(layerClusters.size(), false);
     for (auto v : pool)
@@ -1868,11 +1876,11 @@ void TICLInterpretationProducer::fillDescriptions(edm::ConfigurationDescriptions
   desc.add<float>("arbitrationTrackClaimProtectNeutralEnergy", 0.f)
       ->setComment(
           "Track claim: a track takes no layer cluster of a leftover at or above this raw energy [GeV] when the "
-          "barycenter of the leftover is outside the claim radius. 0: off.");
+          "barycenter of the input trackster of the leftover is outside the claim radius. 0: off.");
   desc.add<float>("arbitrationTrackClaimWholeRadius0", 0.f)
       ->setComment(
-          "Track claim: a track takes whole hadronic leftovers whose barycenter is within this radius [cm] at the "
-          "HGCAL front. 0: off.");
+          "Track claim: a track takes whole hadronic leftovers when the barycenter of their input trackster is within "
+          "this radius [cm] at the HGCAL front. 0: off.");
   desc.add<float>("arbitrationTrackClaimWholeRadiusSlope", 0.05f)
       ->setComment("Track claim of whole leftovers: growth of the radius per cm of depth.");
   desc.add<float>("arbitrationTrackClaimWholeDepositScale", 1.f)

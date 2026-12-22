@@ -63,6 +63,7 @@
   <use name="catch2"/>
 </bin>
 <test name="testTICLCandidateArbitrationProducer" command="testTICLCandidateArbitrationProducer.sh"/>
+<test name="testHeldAssignmentProducer" command="cmsRun ${LOCALTOP}/src/RecoTICL/Interpretation/test/testHeldAssignmentProducer_cfg.py"/>
 <bin name="testRegionalBalance" file="RegionalBalance_t.cpp">
   <use name="RecoTICL/Interpretation"/>
   <use name="DataFormats/CaloRecHit"/>
