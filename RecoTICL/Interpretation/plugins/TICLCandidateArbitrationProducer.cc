@@ -96,6 +96,7 @@ private:
   // trackster product; a candidate without layer clusters holds no trackster, and a neutral one is removed.
   bool buildCandidateTracksters_ = false;
   CandidateTrackstersParameters candidateTrackstersParameters_;
+  std::vector<edm::EDGetTokenT<std::vector<Trackster>>> subClusters_tokens_;
   edm::EDGetTokenT<edm::ValueMap<std::pair<float, float>>> layerClustersTime_token_;
   edm::ESGetToken<TICLGeomHost, CaloGeometryRecord> ticlGeomToken_;
   ticlgeom::Tools rhtools_;
@@ -391,7 +392,14 @@ TICLCandidateArbitrationProducer::TICLCandidateArbitrationProducer(const edm::Pa
         .deposit = {static_cast<float>(candidateTracksters.getParameter<double>("expectedDepositResponse")),
                     static_cast<float>(candidateTracksters.getParameter<double>("expectedDepositLogSlope")),
                     0.f,
-                    1.f}};
+                    1.f},
+        .profileLength = static_cast<float>(candidateTracksters.getParameter<double>("profileLength")),
+        .wholeFraction = static_cast<float>(candidateTracksters.getParameter<double>("wholeFraction"))};
+    if (candidateTrackstersParameters_.profileLength > 0.f && candidateTrackstersParameters_.radius0 <= 0.f)
+      throw cms::Exception("Configuration") << "candidateTracksters.profileLength > 0 needs radius0 > 0";
+    if (candidateTrackstersParameters_.wholeFraction > 0.f)
+      for (auto const &tag : candidateTracksters.getParameter<std::vector<edm::InputTag>>("subClusters"))
+        subClusters_tokens_.push_back(consumes<std::vector<Trackster>>(tag));
     layerClustersTime_token_ = consumes<edm::ValueMap<std::pair<float, float>>>(
         candidateTracksters.getParameter<edm::InputTag>("layerClustersTime"));
     ticlGeomToken_ = esConsumes<TICLGeomHost, CaloGeometryRecord, edm::Transition::BeginRun>();
@@ -885,6 +893,18 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
       return *impacts[c];
     };
     auto const &layerClusters = evt.get(layerClustersToken_);
+    // The trackster of subClusters that holds each layer cluster (-1: none).
+    std::vector<int> subClusterOf;
+    if (!subClusters_tokens_.empty()) {
+      subClusterOf.assign(layerClusters.size(), -1);
+      int nSubClusters = 0;
+      for (auto const &token : subClusters_tokens_)
+        for (auto const &ts : evt.get(token)) {
+          for (auto v : ts.vertices())
+            subClusterOf[v] = nSubClusters;
+          ++nSubClusters;
+        }
+    }
     const auto fractions = candidateLayerClusterFractions(candidates,
                                                           tracksters_h.id(),
                                                           tracksters,
@@ -893,7 +913,8 @@ void TICLCandidateArbitrationProducer::produce(edm::Event &evt, const edm::Event
                                                           layerClusters,
                                                           impactOf,
                                                           candidateTrackstersParameters_,
-                                                          correctedMomentum);
+                                                          correctedMomentum,
+                                                          subClusterOf);
     std::vector<int> candidateIndex;
     auto candidateTracksters =
         std::make_unique<std::vector<Trackster>>(tracksterOfFractions(fractions, candidateIndex));
@@ -1084,6 +1105,16 @@ void TICLCandidateArbitrationProducer::fillDescriptions(edm::ConfigurationDescri
   candidateTracksters.add<double>("budgetScale", 1.3)
       ->setComment(
           "A charged hadron takes shared layer clusters up to this times its expected raw deposit; 0: no limit.");
+  candidateTracksters.add<double>("profileLength", 0.)
+      ->setComment(
+          "Transverse length [cm] at the HGCAL front of the shower profile. The track with the largest expected energy "
+          "density takes a layer cluster first. 0: the nearest track takes it first.");
+  candidateTracksters.add<double>("wholeFraction", 0.)
+      ->setComment(
+          "A trackster of subClusters goes whole to a track that is the nearest one for at least this fraction of its "
+          "energy. 0: off.");
+  candidateTracksters.add<std::vector<edm::InputTag>>("subClusters", {edm::InputTag("ticlTrackstersCLUEstering")})
+      ->setComment("Trackster collections of wholeFraction.");
   candidateTracksters.add<double>("expectedDepositResponse", 0.67)
       ->setComment("Expected raw deposit (response + logSlope ln p) p of a charged hadron.");
   candidateTracksters.add<double>("expectedDepositLogSlope", 0.04);

@@ -32,6 +32,12 @@ namespace ticl {
     // 0 sets no limit.
     float budgetScale = 0.f;
     ExpectedDeposit deposit{0.67f, 0.04f, 0.2f, 1.5f};
+    // Transverse length [cm] at the HGCAL front of an exponential shower profile, which grows as the radius. The track
+    // with the largest expected energy density at a layer cluster takes it first. 0: the nearest track takes it first.
+    float profileLength = 0.f;
+    // A sub-cluster goes whole to a track that is the nearest one, within its radius, for at least wholeFraction of
+    // the energy, when the budget of the track allows it. 0: off.
+    float wholeFraction = 0.f;
   };
 
   // The source tracksters of a candidate, sorted and without repeats: its tracksters of the collection tracksterId
@@ -59,7 +65,8 @@ namespace ticl {
   // track first, within the track radius and their energy budget; the rest goes to the most energetic neutral
   // candidate that holds it, else to no candidate when a budget is set, else to the nearest track. impactOf(c) is the
   // HGCAL impact of the track of candidate c; a track whose impact is not valid takes no contested layer cluster. The
-  // budget of candidate c uses correctedMomentum[c] when it is positive, else the track momentum.
+  // budget of candidate c uses correctedMomentum[c] when it is positive, else the track momentum. subClusterOf is the
+  // sub-cluster of each layer cluster (-1: none), for wholeFraction.
   template <typename ImpactOf>
   std::vector<std::map<unsigned int, float>> candidateLayerClusterFractions(
       const std::vector<TICLCandidate> &candidates,
@@ -70,7 +77,8 @@ namespace ticl {
       const std::vector<reco::CaloCluster> &layerClusters,
       ImpactOf &&impactOf,
       const CandidateTrackstersParameters &par,
-      std::span<const float> correctedMomentum = {}) {
+      std::span<const float> correctedMomentum = {},
+      std::span<const int> subClusterOf = {}) {
     const unsigned int nC = candidates.size();
     std::vector<std::vector<unsigned int>> holders(tracksters.size());
     std::vector<double> energySum(tracksters.size(), 0.);
@@ -111,7 +119,12 @@ namespace ticl {
       const int pdg = std::abs(candidates[c].pdgId());
       return par.budgetScale > 0.f && pdg != 11 && pdg != 13;
     };
-    // Proposals (distance, contested index, candidate) within the track radius, nearest first; and the nearest track.
+    auto momentum = [&](unsigned int c) -> float {
+      return c < correctedMomentum.size() && correctedMomentum[c] > 0.f ? correctedMomentum[c]
+                                                                        : candidates[c].trackPtr()->p();
+    };
+    // Proposals (key, contested index, candidate) within the track radius, smallest key first; and the nearest track.
+    // The key is the distance, or with profileLength minus the logarithm of the expected energy density.
     std::vector<std::tuple<float, unsigned int, unsigned int>> proposals;
     std::vector<int> nearestTrack(contested.size(), -1);
     for (unsigned int i = 0; i < contested.size(); ++i) {
@@ -128,22 +141,79 @@ namespace ticl {
           nearestTrack[i] = c;
         }
         const float depth = std::max(0.f, std::abs(static_cast<float>(cluster.z())) - std::abs(impact.position.z()));
-        if (d < par.radius0 + par.radiusSlope * depth)
-          proposals.emplace_back(d, i, c);
+        const float radius = par.radius0 + par.radiusSlope * depth;
+        if (d < radius) {
+          float key = d;
+          if (par.profileLength > 0.f) {
+            constexpr float kMinDeposit = 0.1f;  // [GeV]
+            const float logDeposit = std::log(std::max(par.deposit(momentum(c)), kMinDeposit));
+            const float length = par.profileLength * radius / par.radius0;
+            key = d / length - logDeposit;
+          }
+          proposals.emplace_back(key, i, c);
+        }
       }
     }
     std::sort(proposals.begin(), proposals.end());
     std::vector<bool> assigned(contested.size(), false);
-    for (auto const &[d, i, c] : proposals) {
+    if (par.wholeFraction > 0.f && !subClusterOf.empty()) {
+      // (trackster, sub-cluster): its energy, its contested indices, and the energy nearest to each track.
+      struct SubCluster {
+        float energy = 0.f;
+        std::vector<unsigned int> members;
+        std::map<unsigned int, float> nearest;
+      };
+      std::map<std::pair<unsigned int, int>, SubCluster> subClusters;
+      std::vector<bool> withinRadius(contested.size(), false);
+      for (auto const &[key, i, c] : proposals)
+        if (nearestTrack[i] == static_cast<int>(c))
+          withinRadius[i] = true;
+      auto energyOf = [&](unsigned int i) {
+        auto const &[t, k] = contested[i];
+        return static_cast<float>(layerClusters[tracksters[t].vertices()[k]].energy()) /
+               tracksters[t].vertex_multiplicity()[k];
+      };
+      for (unsigned int i = 0; i < contested.size(); ++i) {
+        auto const &[t, k] = contested[i];
+        const int sub = subClusterOf[tracksters[t].vertices()[k]];
+        if (sub < 0)
+          continue;
+        auto &s = subClusters[{t, sub}];
+        s.energy += energyOf(i);
+        s.members.push_back(i);
+        if (withinRadius[i])
+          s.nearest[nearestTrack[i]] += energyOf(i);
+      }
+      // The most energetic sub-cluster first.
+      std::vector<const SubCluster *> order;
+      order.reserve(subClusters.size());
+      for (auto const &[key, s] : subClusters)
+        order.push_back(&s);
+      std::stable_sort(order.begin(), order.end(), [](auto const *a, auto const *b) { return a->energy > b->energy; });
+      for (auto const *s : order) {
+        auto const main = std::max_element(
+            s->nearest.begin(), s->nearest.end(), [](auto const &a, auto const &b) { return a.second < b.second; });
+        if (main == s->nearest.end() || main->second < par.wholeFraction * s->energy)
+          continue;
+        const unsigned int c = main->first;
+        if (capped(c) && held[c] + s->energy > par.budgetScale * par.deposit(momentum(c)))
+          continue;
+        for (auto i : s->members) {
+          auto const &[t, k] = contested[i];
+          fractions[c][tracksters[t].vertices()[k]] += 1.f / tracksters[t].vertex_multiplicity()[k];
+          assigned[i] = true;
+        }
+        held[c] += s->energy;
+      }
+    }
+    for (auto const &[key, i, c] : proposals) {
       if (assigned[i])
         continue;
       auto const &[t, k] = contested[i];
       const unsigned int lc = tracksters[t].vertices()[k];
       const float f = 1.f / tracksters[t].vertex_multiplicity()[k];
       const float e = f * layerClusters[lc].energy();
-      const float p = c < correctedMomentum.size() && correctedMomentum[c] > 0.f ? correctedMomentum[c]
-                                                                                 : candidates[c].trackPtr()->p();
-      if (capped(c) && held[c] + e > par.budgetScale * par.deposit(p))
+      if (capped(c) && held[c] + e > par.budgetScale * par.deposit(momentum(c)))
         continue;
       fractions[c][lc] += f;
       held[c] += e;
