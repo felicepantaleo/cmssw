@@ -57,6 +57,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<float>("rhocPivotRadius", 0.42)->setComment("r at which the seed threshold is rhoc (eta ~ 1.6).");
       desc.add<unsigned int>("minSiliconCells", 2)
           ->setComment("The silicon layer clusters with fewer cells are not clustered, as in the CLUE3D filter.");
+      desc.add<float>("singleCellReach", 1.f)
+          ->setComment(
+              "In (0, 1]: the fraction of the clustering distances that a silicon layer cluster with 1 cell reaches. "
+              "Below 1 it is no seed.");
       desc.add<unsigned int>("minLayerClusters", 2)->setComment("Minimum number of layer clusters of a trackster.");
       descriptions.addWithDefaultLabel(desc);
     }
@@ -73,6 +77,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           .rhocEtaExponent = config.getParameter<float>("rhocEtaExponent"),
           .rhocPivotRadius = config.getParameter<float>("rhocPivotRadius"),
           .minSiliconCells = config.getParameter<unsigned int>("minSiliconCells"),
+          .singleCellReach = config.getParameter<float>("singleCellReach"),
           .minLayerClusters = config.getParameter<unsigned int>("minLayerClusters")};
 
       const auto& sigmaT = config.getParameter<std::vector<double>>("sigmaT");
@@ -95,6 +100,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       requirePositive("outlierDistance", parameters.outlierDistance);
       requirePositive("seedingDistance", parameters.seedingDistance);
       requirePositive("layerScale", parameters.layerScale);
+      requirePositive("singleCellReach", parameters.singleCellReach);
+      if (parameters.singleCellReach > 1.f) {
+        throw edm::Exception(edm::errors::Configuration)
+            << "HGCalCLUEsteringTrackstersProducer: 'singleCellReach' must not exceed 1.";
+      }
       for (const float value : parameters.sigmaT) {
         requirePositive("sigmaT", value);
       }

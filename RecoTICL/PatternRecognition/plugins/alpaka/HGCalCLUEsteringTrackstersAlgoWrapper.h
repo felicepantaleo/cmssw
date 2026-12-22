@@ -33,6 +33,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       // The silicon layer clusters with fewer cells are not clustered
       uint32_t minSiliconCells;
 
+      // A silicon layer cluster with 1 cell reaches this fraction of the clustering distances. Below 1 it is no seed.
+      float singleCellReach;
+
       // The 3D clusters with fewer layer clusters are not tracksters
       uint32_t minLayerClusters;
     };

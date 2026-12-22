@@ -41,6 +41,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                       SOA_COLUMN(uint32_t, tag),
                       SOA_COLUMN(float, sigmaT),
                       SOA_COLUMN(float, searchSigma),
+                      SOA_COLUMN(float, reach),
                       SOA_COLUMN(int, clusterIndex))
 
   namespace {
@@ -54,13 +55,14 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     // The HGCAL component of a layer cluster, from the DetId of its seed
     ALPAKA_FN_ACC ALPAKA_FN_INLINE uint32_t component(const DetId seed) { return seed.det() - DetId::HGCalEE; }
 
-    // The clustering distance: max(transverse distance / mean sigmaT of the pair, layer distance). Its unit ball is a
-    // disc times an interval along the layer axis, and the pairs of the coarser HGCAL components see their transverse
-    // distance shrunk.
+    // The clustering distance: max(transverse distance / mean sigmaT of the pair, layer distance) / the smaller reach
+    // of the pair. Its unit ball is a disc times an interval along the layer axis, and the pairs of the coarser HGCAL
+    // components see their transverse distance shrunk.
     struct CylinderMetric {
       using value_type = float;
 
       const float* sigmaT;
+      const float* reach;  // in (0, 1]
 
       template <typename TPoints>
       ALPAKA_FN_HOST_ACC float operator()(const TPoints& points, std::size_t i, std::size_t j) const {
@@ -69,7 +71,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         const float d1 = pi[0] - pj[0];
         const float d2 = pi[1] - pj[1];
         const float transverse = std::sqrt(d1 * d1 + d2 * d2) * 2.f / (sigmaT[i] + sigmaT[j]);
-        return std::max(transverse, std::abs(pi[2] - pj[2]));
+        return std::max(transverse, std::abs(pi[2] - pj[2])) / std::min(reach[i], reach[j]);
       }
     };
 
@@ -116,8 +118,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       }
     };
 
-    // Per layer cluster -> per point: the clustering coordinates, weight, seed threshold scale, tag (the seed DetId, to
-    // break the ties deterministically) and sigmaT of the point, and the extents of the HGCAL components.
+    // Per layer cluster -> per point: the clustering coordinates, weight, seed threshold scale, reach, tag (the seed
+    // DetId, to break the ties deterministically) and sigmaT of the point, and the extents of the HGCAL components.
     // The extents are reduced within each block first, so that few atomics reach global memory.
     struct KernelFillPoints {
       ALPAKA_FN_ACC void operator()(const Acc1D& acc,
@@ -126,6 +128,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                     float endcapGap,
                                     float rhocEtaExponent,
                                     float rhocPivotRadius,
+                                    float singleCellReach,
                                     std::array<float, kComponents> relativeSigmaT,
                                     reco::CaloClusterDeviceCollection::ConstView layerClusters,
                                     const uint32_t* isPoint,
@@ -161,7 +164,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           points[p].weight() = layerClusters.energy()[i].energy();
           // the seed threshold grows with eta: r = 0 is outside of HGCAL
           const float r = std::sqrt(u * u + v * v);
-          points[p].rhocScale() = std::pow(rhocPivotRadius / r, rhocEtaExponent);
+          // a silicon layer cluster with 1 cell and a short reach is no seed
+          const bool shortReach = singleCellReach < 1.f and position.cells() == 1 and seed.det() != DetId::HGCalHSc;
+          points[p].reach() = shortReach ? singleCellReach : 1.f;
+          constexpr float kNoSeed = 1.e6f;
+          points[p].rhocScale() = (shortReach ? kNoSeed : 1.f) * std::pow(rhocPivotRadius / r, rhocEtaExponent);
           points[p].tag() = seed.rawId();
           points[p].sigmaT() = relativeSigmaT[c];
 
@@ -347,6 +354,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                         endcapGap,
                         parameters.rhocEtaExponent,
                         parameters.rhocPivotRadius,
+                        parameters.singleCellReach,
                         relativeSigmaT,
                         layerClusters,
                         isPoint.data(),
@@ -388,7 +396,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
     clue::ReproducibleClusterer<3> algo(
         parameters.deltac, parameters.rhoc, parameters.outlierDistance, parameters.seedingDistance);
-    algo.make_clusters(queue, clusteringPoints, CylinderMetric{pointsView.sigmaT().data()});
+    algo.make_clusters(queue, clusteringPoints, CylinderMetric{pointsView.sigmaT().data(), pointsView.reach().data()});
 
     // There are at most as many clusters as points: the sizes of the unused slots stay 0, below any minLayerClusters
     auto clusterSizes = make_device_buffer<uint32_t[]>(queue, nPoints);
