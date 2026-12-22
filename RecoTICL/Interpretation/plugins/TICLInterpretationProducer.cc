@@ -266,7 +266,8 @@ private:
                                          std::vector<unsigned int> &source) const;
   // Leftovers and the pool of the track claim: the layer clusters of the leftovers and of the claimUnlinkedTracksters
   // outside the input tracksters, without the winner footprints. With claimProtectEMThreshold, a leftover whose input
-  // trackster has P(photon) + P(electron) at or above it keeps its layer clusters out of the pool.
+  // trackster has P(photon) + P(electron) at or above it keeps its layer clusters out of the pool. With
+  // claimUnclusteredMinEnergy, the pool also holds the layer clusters of no trackster outside CE-E at or above it.
   struct ClaimPool {
     std::vector<Trackster> leftovers;
     std::vector<unsigned int> pool;
@@ -314,13 +315,15 @@ private:
                                              std::size_t nTracks);
   // Track claim: each accepted charged hadron, recovery and track-only hypothesis that is not a single track on an EM
   // footprint, and each jet track, takes the pool layer clusters along its propagated track up to its expected deposit
-  // minus its footprint. Returns the claiming track of each layer cluster (-1: none).
+  // minus its footprint. With claimWholeRadius0, a track then takes whole hadronic leftovers near its line. Returns
+  // the claiming track of each layer cluster (-1: none).
   std::vector<int> claimAlongTracks(const Opinions &opinions,
                                     const std::vector<bool> &accepted,
                                     const std::vector<reco::Track> &tracks,
                                     const std::vector<TrackImpact> &impacts,
                                     const std::vector<reco::CaloCluster> &layerClusters,
-                                    const std::vector<unsigned int> &pool) const;
+                                    const std::vector<unsigned int> &pool,
+                                    const std::vector<Trackster> &leftovers) const;
   // Species of the neutral candidates: photon (22), pi0 (111) or neutral hadron (130), and their probabilities (photon,
   // pi0, neutral hadron; 0 for a neutral without raw energy). A photon winner is EM and only chooses between 22 and 111.
   void assignNeutralSpecies(const std::vector<Trackster> &tracksters,
@@ -411,6 +414,23 @@ private:
   const float claimRadius0_;
   const float claimRadiusSlope_;
   const float claimMinEnergy_;
+  // Min energy [GeV] of a layer cluster of no trackster in the pool of the track claim. 0: none.
+  const float claimUnclusteredMinEnergy_;
+  // The claim of a jet track stops at its own expected deposit minus the footprint energy nearest to it. With the
+  // cap, the tracks of a jet together claim at most the expected deposit of the jet minus its footprint.
+  const bool claimJetLocalDeficit_;
+  const bool claimJetLocalDeficitCapped_;
+  // A track takes no layer cluster of a leftover at or above this raw energy [GeV] whose barycenter is outside the
+  // claim radius. 0: off.
+  const float claimProtectNeutralEnergy_;
+  // Claim of whole hadronic leftovers: radius radius0 + radiusSlope x depth around the track (radius0 0: off), max
+  // raw energy of the track over its expected deposit, max raw energy [GeV] of a leftover, and max fraction of the
+  // raw energy of a hadronic leftover in CE-E.
+  const float claimWholeRadius0_;
+  const float claimWholeRadiusSlope_;
+  const float claimWholeDepositScale_;
+  const float claimWholeMaxEnergy_;
+  const float claimWholeMaxEmFraction_;
   // Depth [cm] from the HGCAL front that the claim search covers.
   static constexpr float kClaimMaxDepth = 200.f;
   const ArbitrationModel neutralModel_;
@@ -476,6 +496,15 @@ TICLInterpretationProducer::TICLInterpretationProducer(const edm::ParameterSet &
       claimRadius0_(ps.getParameter<float>("arbitrationTrackClaimRadius0")),
       claimRadiusSlope_(ps.getParameter<float>("arbitrationTrackClaimRadiusSlope")),
       claimMinEnergy_(ps.getParameter<float>("arbitrationTrackClaimMinEnergy")),
+      claimUnclusteredMinEnergy_(ps.getParameter<float>("arbitrationTrackClaimUnclusteredMinEnergy")),
+      claimJetLocalDeficit_(ps.getParameter<bool>("arbitrationTrackClaimJetLocalDeficit")),
+      claimJetLocalDeficitCapped_(ps.getParameter<bool>("arbitrationTrackClaimJetLocalDeficitCapped")),
+      claimProtectNeutralEnergy_(ps.getParameter<float>("arbitrationTrackClaimProtectNeutralEnergy")),
+      claimWholeRadius0_(ps.getParameter<float>("arbitrationTrackClaimWholeRadius0")),
+      claimWholeRadiusSlope_(ps.getParameter<float>("arbitrationTrackClaimWholeRadiusSlope")),
+      claimWholeDepositScale_(ps.getParameter<float>("arbitrationTrackClaimWholeDepositScale")),
+      claimWholeMaxEnergy_(ps.getParameter<float>("arbitrationTrackClaimWholeMaxEnergy")),
+      claimWholeMaxEmFraction_(ps.getParameter<float>("arbitrationTrackClaimWholeMaxEmFraction")),
       neutralModel_(*cache->getByModelPathString(ps.getParameter<edm::FileInPath>("neutralModelFile").relativePath()),
                     modelfeatures::neutralSpecies::kN,
                     kNSpecies),
@@ -1000,7 +1029,8 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
                                                               const std::vector<reco::Track> &tracks,
                                                               const std::vector<TrackImpact> &impacts,
                                                               const std::vector<reco::CaloCluster> &layerClusters,
-                                                              const std::vector<unsigned int> &pool) const {
+                                                              const std::vector<unsigned int> &pool,
+                                                              const std::vector<Trackster> &leftovers) const {
   const auto &hypotheses = opinions.hypotheses;
   std::vector<int> claimingTrack(layerClusters.size(), -1);
   // The pool, binned in (|eta|, phi) per endcap with bins of kBin: the clusters of bin b are
@@ -1042,9 +1072,23 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
           lc.position(), std::abs(static_cast<float>(lc.z())), lc.seed().det() == DetId::HGCalEE, v};
     }
   }
+  // The leftover of each layer cluster (-1: none) and the raw energy of each leftover.
+  std::vector<int> leftoverOf;
+  std::vector<float> leftoverRaw;
+  if (claimProtectNeutralEnergy_ > 0.f || claimWholeRadius0_ > 0.f) {
+    leftoverOf.assign(layerClusters.size(), -1);
+    leftoverRaw.assign(leftovers.size(), 0.f);
+    for (unsigned int k = 0; k < leftovers.size(); ++k)
+      for (auto v : leftovers[k].vertices()) {
+        leftoverOf[v] = static_cast<int>(k);
+        leftoverRaw[k] += layerClusters[v].energy();
+      }
+  }
   // Sources: (expected deposit still to claim, track). A single-track hypothesis on an EM footprint does not claim:
   // its candidate combines the track and the trackster energies.
   std::vector<std::pair<float, unsigned int>> sources;
+  // Whole sources: (raw energy that the track can hold with whole leftovers, track).
+  std::vector<std::pair<float, unsigned int>> wholeSources;
   for (unsigned int i = 0; i < hypotheses.size(); ++i) {
     if (!accepted[i])
       continue;
@@ -1055,12 +1099,65 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
     if (h.type != Hypothesis::Type::Jet && footprint != nullptr && !footprint->isHadronic())
       continue;
     const std::vector<int> tks = h.type == Hypothesis::Type::Jet ? h.trackIdxs : std::vector<int>{h.trackIdx};
+    if (claimJetLocalDeficit_ && h.type == Hypothesis::Type::Jet && footprint != nullptr) {
+      // The footprint energy that is nearest to each track and within its claim radius.
+      std::vector<float> local(tks.size(), 0.f);
+      for (auto v : footprint->vertices()) {
+        const auto &lc = layerClusters[v];
+        int nearest = -1;
+        float nearestDistance = std::numeric_limits<float>::infinity();
+        for (unsigned int k = 0; k < tks.size(); ++k) {
+          const auto &impact = impacts[tks[k]];
+          const float depth =
+              std::max(std::abs(static_cast<float>(lc.z())) - std::abs(static_cast<float>(impact.position.z())), 0.f);
+          float dist = 0.f;
+          if (impactTransverseDistanceBelow(impact, lc.position(), claimRadius0_ + claimRadiusSlope_ * depth, dist) &&
+              dist < nearestDistance) {
+            nearestDistance = dist;
+            nearest = static_cast<int>(k);
+          }
+        }
+        if (nearest >= 0)
+          local[nearest] += lc.energy();
+      }
+      // With the cap: the share of the deficits that the tracks claim, when a track can hold scale x its expected
+      // deposit.
+      auto shareOfJet = [&](float scale) {
+        if (!claimJetLocalDeficitCapped_)
+          return 1.f;
+        float sumExpected = 0.f;
+        float sumDeficits = 0.f;
+        for (unsigned int k = 0; k < tks.size(); ++k) {
+          const float expected = scale * expectedDeposit_(static_cast<float>(tracks[tks[k]].p()));
+          sumExpected += expected;
+          sumDeficits += std::max(expected - local[k], 0.f);
+        }
+        return sumDeficits > 0.f ? std::clamp((sumExpected - footprint->raw_energy()) / sumDeficits, 0.f, 1.f) : 0.f;
+      };
+      const float share = shareOfJet(1.f);
+      const float wholeShare = shareOfJet(claimWholeDepositScale_);
+      for (unsigned int k = 0; k < tks.size(); ++k) {
+        const float expected = expectedDeposit_(static_cast<float>(tracks[tks[k]].p()));
+        if (const float deficit = share * (expected - local[k]); deficit > 0.f)
+          sources.emplace_back(deficit, static_cast<unsigned int>(tks[k]));
+        if (const float room = wholeShare * (claimWholeDepositScale_ * expected - local[k]);
+            claimWholeRadius0_ > 0.f && room > 0.f)
+          wholeSources.emplace_back(room, static_cast<unsigned int>(tks[k]));
+      }
+      continue;
+    }
     float sumP = 0.f;
     float expected = 0.f;
     for (int t : tks) {
       const float p = static_cast<float>(tracks[t].p());
       sumP += tracks[t].p();
       expected += expectedDeposit_(p);
+    }
+    if (claimWholeRadius0_ > 0.f && sumP > 0.f) {
+      const float room = claimWholeDepositScale_ * expected - (footprint != nullptr ? footprint->raw_energy() : 0.f);
+      if (room > 0.f)
+        for (int t : tks)
+          wholeSources.emplace_back(room * static_cast<float>(tracks[t].p()) / sumP, static_cast<unsigned int>(t));
     }
     const float deficit = expected - (footprint != nullptr ? footprint->raw_energy() : 0.f);
     if (!(deficit > 0.f) || !(sumP > 0.f))
@@ -1069,10 +1166,11 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
       sources.emplace_back(deficit * static_cast<float>(tracks[t].p()) / sumP, static_cast<unsigned int>(t));
   }
   // Highest momentum first.
-  std::sort(sources.begin(), sources.end(), [&](auto const &a, auto const &b) {
+  auto higherMomentum = [&](auto const &a, auto const &b) {
     const double pa = tracks[a.second].p(), pb = tracks[b.second].p();
     return pa != pb ? pa > pb : a.second < b.second;
-  });
+  };
+  std::sort(sources.begin(), sources.end(), higherMomentum);
   const float maxRadius = claimRadius0_ + claimRadiusSlope_ * kClaimMaxDepth;
   // Clusters up to kFrontTolerance [cm] in front of the impact are kept.
   constexpr float kFrontTolerance = 1.f;
@@ -1115,6 +1213,16 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
           if (!impactTransverseDistanceBelow(
                   impact, c.position, claimRadius0_ + claimRadiusSlope_ * std::max(depth, 0.f), dist))
             continue;
+          if (claimProtectNeutralEnergy_ > 0.f) {
+            if (const int l = leftoverOf[c.index]; l >= 0 && leftoverRaw[l] >= claimProtectNeutralEnergy_) {
+              const auto &axis = leftovers[l].barycenter();
+              const float axisDepth = std::max(std::abs(axis.z()) - zFront, 0.f);
+              float axisDistance = 0.f;
+              if (!impactTransverseDistanceBelow(
+                      impact, axis, claimRadius0_ + claimRadiusSlope_ * axisDepth, axisDistance))
+                continue;
+            }
+          }
           candidates.emplace_back(c.inCEE, dist, c.index);
         }
       }
@@ -1125,6 +1233,63 @@ std::vector<int> TICLInterpretationProducer::claimAlongTracks(const Opinions &op
         break;
       claimingTrack[v] = static_cast<int>(t);
       claimed += layerClusters[v].energy();
+    }
+  }
+  if (!wholeSources.empty()) {
+    // Whole leftovers, highest momentum first and nearest barycenter first. The energy that the track claimed above
+    // counts.
+    std::sort(wholeSources.begin(), wholeSources.end(), higherMomentum);
+    std::vector<bool> inPool(layerClusters.size(), false);
+    for (auto v : pool)
+      inPool[v] = true;
+    std::vector<float> claimedByTrack(tracks.size(), 0.f);
+    for (unsigned int v = 0; v < claimingTrack.size(); ++v)
+      if (claimingTrack[v] >= 0) {
+        claimedByTrack[claimingTrack[v]] += layerClusters[v].energy();
+        if (leftoverOf[v] >= 0)
+          leftoverRaw[leftoverOf[v]] -= layerClusters[v].energy();
+      }
+    auto isHadronic = [&](const Trackster &ts) {
+      float raw = 0.f, em = 0.f;
+      for (auto v : ts.vertices()) {
+        const float e = layerClusters[v].energy();
+        raw += e;
+        if (layerClusters[v].seed().det() == DetId::HGCalEE)
+          em += e;
+      }
+      return em <= claimWholeMaxEmFraction_ * raw;
+    };
+    std::vector<unsigned int> fragments;
+    for (unsigned int k = 0; k < leftovers.size(); ++k)
+      if (!leftovers[k].vertices().empty() && inPool[leftovers[k].vertices().front()] && leftoverRaw[k] > 0.f &&
+          leftoverRaw[k] < claimWholeMaxEnergy_ && isHadronic(leftovers[k]))
+        fragments.push_back(k);
+    std::vector<bool> taken(leftovers.size(), false);
+    std::vector<std::pair<float, unsigned int>> near;
+    for (auto const &[room, t] : wholeSources) {
+      const auto &impact = impacts[t];
+      if (!impact.valid)
+        continue;
+      near.clear();
+      for (auto k : fragments) {
+        if (taken[k])
+          continue;
+        const auto &axis = leftovers[k].barycenter();
+        const float depth = std::max(std::abs(axis.z()) - std::abs(static_cast<float>(impact.position.z())), 0.f);
+        float dist = 0.f;
+        if (impactTransverseDistanceBelow(impact, axis, claimWholeRadius0_ + claimWholeRadiusSlope_ * depth, dist))
+          near.emplace_back(dist, k);
+      }
+      std::sort(near.begin(), near.end());
+      for (auto const &[dist, k] : near) {
+        if (claimedByTrack[t] + leftoverRaw[k] > room)
+          continue;
+        taken[k] = true;
+        claimedByTrack[t] += leftoverRaw[k];
+        for (auto v : leftovers[k].vertices())
+          if (claimingTrack[v] < 0)
+            claimingTrack[v] = static_cast<int>(t);
+      }
     }
   }
   return claimingTrack;
@@ -1291,7 +1456,7 @@ void TICLInterpretationProducer::produce(edm::Event &evt, const edm::EventSetup 
       std::make_unique<InterpretationHypotheses>(persistedHypotheses(opinions, weights, accepted, conflicts));
 
   auto [leftovers, pool] = claimPool(evt, opinions, accepted, inferenceCache, tracksters, layerClusters);
-  const auto claimingTrack = claimAlongTracks(opinions, accepted, tracks, impacts, layerClusters, pool);
+  const auto claimingTrack = claimAlongTracks(opinions, accepted, tracks, impacts, layerClusters, pool, leftovers);
   auto finalTs =
       finalTracksters(opinions, accepted, solverWeights, leftovers, claimingTrack, layerClusters, tracks.size());
   auto &result = *finalTs.tracksters;
@@ -1389,6 +1554,21 @@ TICLInterpretationProducer::ClaimPool TICLInterpretationProducer::claimPool(
         for (auto v : ts.vertices())
           if (!inInput[v])
             addToPool(v);
+  }
+  if (claimUnclusteredMinEnergy_ > 0.f) {
+    std::vector<bool> inTrackster(layerClusters.size(), false);
+    for (unsigned int j = 0; j < tracksters.size(); ++j)
+      for (auto v : tracksters[j].vertices())
+        inTrackster[v] = true;
+    for (auto const &token : claimUnlinkedTracksters_tokens_)
+      for (auto const &ts : evt.get(token))
+        for (auto v : ts.vertices())
+          inTrackster[v] = true;
+    for (unsigned int v = 0; v < layerClusters.size(); ++v) {
+      auto const &lc = layerClusters[v];
+      if (!inTrackster[v] && lc.energy() >= claimUnclusteredMinEnergy_ && lc.seed().det() != DetId::HGCalEE)
+        addToPool(v);
+    }
   }
   return claim;
 }
@@ -1673,6 +1853,34 @@ void TICLInterpretationProducer::fillDescriptions(edm::ConfigurationDescriptions
       ->setComment("Track claim: radius [cm] around the propagated track at the HGCAL front.");
   desc.add<float>("arbitrationTrackClaimRadiusSlope", 0.05f)
       ->setComment("Track claim: growth of the radius per cm of depth.");
+  desc.add<float>("arbitrationTrackClaimUnclusteredMinEnergy", 0.f)
+      ->setComment(
+          "Track claim: min energy [GeV] of a layer cluster of no trackster outside CE-E that a track can claim. 0: "
+          "none.");
+  desc.add<bool>("arbitrationTrackClaimJetLocalDeficit", false)
+      ->setComment(
+          "Track claim: the claim of a jet track stops at its own expected deposit minus the footprint energy that is "
+          "nearest to this track and within the claim radius.");
+  desc.add<bool>("arbitrationTrackClaimJetLocalDeficitCapped", false)
+      ->setComment(
+          "Track claim with the local deficit: the tracks of a jet together claim at most the expected deposit of the "
+          "jet minus the raw energy of its footprint.");
+  desc.add<float>("arbitrationTrackClaimProtectNeutralEnergy", 0.f)
+      ->setComment(
+          "Track claim: a track takes no layer cluster of a leftover at or above this raw energy [GeV] when the "
+          "barycenter of the leftover is outside the claim radius. 0: off.");
+  desc.add<float>("arbitrationTrackClaimWholeRadius0", 0.f)
+      ->setComment(
+          "Track claim: a track takes whole hadronic leftovers whose barycenter is within this radius [cm] at the "
+          "HGCAL front. 0: off.");
+  desc.add<float>("arbitrationTrackClaimWholeRadiusSlope", 0.05f)
+      ->setComment("Track claim of whole leftovers: growth of the radius per cm of depth.");
+  desc.add<float>("arbitrationTrackClaimWholeDepositScale", 1.f)
+      ->setComment("Track claim of whole leftovers: max raw energy of the track over its expected deposit.");
+  desc.add<float>("arbitrationTrackClaimWholeMaxEnergy", 5.f)
+      ->setComment("Track claim of whole leftovers: max raw energy [GeV] of a leftover.");
+  desc.add<float>("arbitrationTrackClaimWholeMaxEmFraction", 0.7f)
+      ->setComment("Track claim of whole leftovers: max fraction of the raw energy in CE-E of a hadronic leftover.");
   desc.add<float>("arbitrationTrackClaimMinEnergy", 0.5f)
       ->setComment(
           "A neutral that lost a layer cluster to a winner or to the track claim is dropped below this raw "
