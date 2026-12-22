@@ -27,10 +27,10 @@
 #include "Geometry/Records/interface/IdealGeometryRecord.h"
 #include "HeterogeneousCore/AlpakaCore/interface/alpaka/Event.h"
 #include "HeterogeneousCore/AlpakaCore/interface/alpaka/EventSetup.h"
-#include "HeterogeneousCore/AlpakaCore/interface/alpaka/stream/EDProducer.h"
+#include "HeterogeneousCore/AlpakaCore/interface/alpaka/stream/FixedQueueEDProducer.h"
 #include "MagneticField/Engine/interface/MagneticField.h"
 #include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
-#include "PhysicsTools/PyTorchAlpaka/interface/GetDevice.h"
+#include "PhysicsTools/PyTorch/interface/TorchInterface.h"
 #include "PhysicsTools/PyTorchAlpaka/interface/alpaka/AlpakaModel.h"
 #include "PhysicsTools/PyTorchAlpaka/interface/alpaka/QueueGuard.h"
 #include "RecoTICL/Common/interface/TICLUtils.h"
@@ -42,13 +42,13 @@
 namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
   // Moves of held layer clusters between the candidates of TICLCandidateArbitrationProducer. The features of the pairs
-  // (held layer cluster, candidate) are built on the host; the network runs on the device of the event. Products: the
-  // layer cluster, the destination candidate and the confidence of each move, in increasing order of layer cluster,
-  // and the signature of the candidates (ticl::heldAssignment::appendCandidateSignature).
-  class HeldAssignmentProducer : public stream::EDProducer<edm::stream::WatchRuns> {
+  // (held layer cluster, candidate) are built on the host; the network runs on the device and the queue of the stream.
+  // Products: the layer cluster, the destination candidate and the confidence of each move, in increasing order of
+  // layer cluster, and the signature of the candidates (ticl::heldAssignment::appendCandidateSignature).
+  class HeldAssignmentProducer : public stream::FixedQueueEDProducer<edm::stream::WatchRuns> {
   public:
     explicit HeldAssignmentProducer(edm::ParameterSet const& config)
-        : EDProducer<edm::stream::WatchRuns>(config),
+        : FixedQueueEDProducer<edm::stream::WatchRuns>(config),
           layerClustersToken_{consumes(config.getParameter<edm::InputTag>("layerClusters"))},
           timesToken_{consumes(config.getParameter<edm::InputTag>("layerClusterTimes"))},
           candidatesToken_{consumes(config.getParameter<edm::InputTag>("candidates"))},
@@ -100,6 +100,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       descriptions.addWithDefaultLabel(desc);
     }
 
+    void beginStream(edm::StreamID, Queue queue) override {
+      torch::QueueGuard guard(queue);
+      model_.to(queue);
+    }
+
     void beginRun(edm::Run const&, edm::EventSetup const& setup) override {
       frontDisks_ = ::ticl::utils::buildHGCalFirstDisks(setup.getData(constantsToken_));
     }
@@ -115,11 +120,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       std::vector<int> pairLayerCluster, pairCandidate;
       std::vector<float> pairProbability, pairFeatures;
       if (nHeld > 0) {
-        auto& queue = event.queue();
-        torch::QueueGuard guard(queue);
-        const auto device = cms::torch::alpakatools::getDevice(queue);
-        if (device != model_.device())
-          model_.to(queue);
+        torch::QueueGuard guard(event.queue());
+        // No run-time optimisation of the graph: the number of pairs changes with each pass.
+        const ::torch::jit::GraphOptimizerEnabledGuard noRunTimeOptimisation(false);
+        const auto device = model_.device();
         Batch batch;
         for (std::size_t first = 0, last = 0; first < nHeld; first = last) {
           last = features.fill(first, nHeld, maxPairs_, batch);

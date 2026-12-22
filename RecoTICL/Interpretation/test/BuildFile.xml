@@ -64,6 +64,10 @@
 </bin>
 <test name="testTICLCandidateArbitrationProducer" command="testTICLCandidateArbitrationProducer.sh"/>
 <test name="testHeldAssignmentProducer" command="cmsRun ${LOCALTOP}/src/RecoTICL/Interpretation/test/testHeldAssignmentProducer_cfg.py"/>
+<test name="testHeldAssignmentProducerCUDA" command="cmsRun ${LOCALTOP}/src/RecoTICL/Interpretation/test/testHeldAssignmentProducer_cfg.py --accelerators=gpu-nvidia --backend=cuda_async">
+  <!-- dependence only to run the test where an NVIDIA GPU is expected -->
+  <use name="cuda"/>
+</test>
 <bin name="testRegionalBalance" file="RegionalBalance_t.cpp">
   <use name="RecoTICL/Interpretation"/>
   <use name="DataFormats/CaloRecHit"/>

@@ -1,9 +1,18 @@
-# customiseHeldAssignment on a process with ticlCandidate: HeldAssignmentProducer is built on serial_sync with its
-# model, ticlCandidate is built with the moves, and the customise functions keep their contract.
+# customiseHeldAssignment on a process with ticlCandidate: HeldAssignmentProducer is built with its model on the
+# backend of the arguments (default serial_sync), ticlCandidate is built with the moves, and the customise functions
+# keep their contract.
+import argparse
+import sys
+
 import FWCore.ParameterSet.Config as cms
 from RecoTICL.Configuration.customiseHeldAssignment import customiseHeldAssignment
 from RecoTICL.Configuration.customiseTICLv6HGCalWorkingPoint import customiseTICLv6HGCalWorkingPoint
 from RecoTICL.Interpretation.ticlCandidateArbitrationProducer_cfi import ticlCandidateArbitrationProducer as _arbitration
+
+_parser = argparse.ArgumentParser(prog=sys.argv[0], description="customiseHeldAssignment and HeldAssignmentProducer")
+_parser.add_argument("--accelerators", default="cpu", help="process.options.accelerators, comma-separated")
+_parser.add_argument("--backend", default="serial_sync", help="Alpaka backend of ticlHeldAssignment")
+_args = _parser.parse_args()
 
 
 def _mustRaise(function, process):
@@ -31,13 +40,13 @@ _mustRaise(customiseTICLv6HGCalWorkingPoint, _part)
 process = cms.Process("TEST")
 process.source = cms.Source("EmptySource")
 process.maxEvents.input = 0
-process.options.accelerators = ["cpu"]
+process.options.accelerators = _args.accelerators.split(",")
 process.load("Configuration.StandardSequences.Accelerators_cff")
 process.load("PhysicsTools.ONNXRuntime.ONNXService_cfi")
 process.ticlCandidate = _arbitration.clone()
 process.ticlCandidateTask = cms.Task(process.ticlCandidate)
 process = customiseHeldAssignment(process)
-process.ticlHeldAssignment.alpaka = cms.untracked.PSet(backend=cms.untracked.string("serial_sync"))
+process.ticlHeldAssignment.alpaka = cms.untracked.PSet(backend=cms.untracked.string(_args.backend))
 
 assert process.ticlCandidate.heldAssignment.getModuleLabel() == "ticlHeldAssignment"
 assert process.ticlCandidateBeforeMoves.heldAssignment.getModuleLabel() == ""
