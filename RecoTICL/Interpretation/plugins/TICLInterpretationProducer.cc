@@ -1771,7 +1771,7 @@ TICLInterpretationProducer::FinalTracksters TICLInterpretationProducer::finalTra
     const std::vector<reco::CaloCluster> &layerClusters,
     std::size_t nTracks) const {
   const auto &hypotheses = opinions.hypotheses;
-  FinalTracksters finalTs{std::make_unique<std::vector<Trackster>>(), std::vector<int>(hypotheses.size(), -1), {}};
+  FinalTracksters finalTs{std::make_unique<std::vector<Trackster>>(), std::vector<int>(hypotheses.size(), -1), {}, {}};
   auto &result = *finalTs.tracksters;
   std::vector<bool> claimed(layerClusters.size());
   for (unsigned int v = 0; v < claimingTrack.size(); ++v)
