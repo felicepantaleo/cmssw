@@ -9,9 +9,6 @@
 #include <random>
 #include <vector>
 
-#define CATCH_CONFIG_MAIN
-#include <catch2/catch_all.hpp>
-
 #include <alpaka/alpaka.hpp>
 
 #include "FWCore/ParameterSet/interface/FileInPath.h"
@@ -22,6 +19,11 @@
 #include <onnxruntime/onnxruntime_cxx_api.h>
 #include "PhysicsTools/PyTorchAlpaka/interface/alpaka/AlpakaModel.h"
 #include "PhysicsTools/PyTorchAlpaka/interface/alpaka/QueueGuard.h"
+
+// The torch headers define CHECK. Keep catch2 as the last include, so that CHECK is the catch2 macro.
+#undef CHECK
+#define CATCH_CONFIG_MAIN
+#include <catch2/catch_all.hpp>
 
 using namespace ALPAKA_ACCELERATOR_NAMESPACE;
 
