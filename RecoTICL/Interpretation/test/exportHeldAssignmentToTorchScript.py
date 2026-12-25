@@ -35,9 +35,11 @@ class HeldAssignment(torch.nn.Module):
         self.register_buffer("mean", torch.zeros(nFeatures))
         self.register_buffer("std", torch.ones(nFeatures))
         self.enc = torch.nn.Sequential(linear(nFeatures, HIDDEN), silu(), linear(HIDDEN, HIDDEN), silu())
-        self.pair = torch.nn.Sequential(
-            linear(3 * HIDDEN, HIDDEN), silu(), linear(HIDDEN, HIDDEN // 2), silu(), linear(HIDDEN // 2, 1)
-        )
+        # The first layer of the pair reads the encoding of the pair and the context of its layer cluster. The part of
+        # the context runs one time per layer cluster.
+        self.pairEncoding = linear(HIDDEN, HIDDEN)
+        self.pairContext = linear(2 * HIDDEN, HIDDEN, bias=False)
+        self.pair = torch.nn.Sequential(silu(), linear(HIDDEN, HIDDEN // 2), silu(), linear(HIDDEN // 2, 1))
         self.none = torch.nn.Sequential(linear(2 * HIDDEN, HIDDEN // 2), silu(), linear(HIDDEN // 2, 1))
 
     def forward(self, x: torch.Tensor, g: torch.Tensor, n: int) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -50,7 +52,7 @@ class HeldAssignment(torch.nn.Module):
         index = g[:, None].expand_as(q)
         largest = torch.zeros_like(mean).scatter_reduce_(0, index, q, "amax", include_self=False)
         context = torch.cat([mean, largest], 1)
-        pairLogit = self.pair(torch.cat([q, context[g]], 1))[:, 0]
+        pairLogit = self.pair(self.pairEncoding(q) + self.pairContext(context)[g])[:, 0]
         noneLogit = self.none(context)[:, 0]
         # softmax over the pairs of each layer cluster and "none"
         top = torch.full_like(noneLogit, -1e9).scatter_reduce_(0, g, pairLogit, "amax", include_self=True)
@@ -74,6 +76,15 @@ def main():
     state = torch.load(args.stateDict, map_location="cpu")
     if state["enc.0.weight"].shape != (HIDDEN, len(mean)):
         sys.exit("the state dict and the normalisation have different numbers of features")
+
+    # The training has one matrix for the first layer of the pair, with the columns of the encoding first.
+    weight = state.pop("pair.0.weight")
+    state["pairEncoding.weight"] = weight[:, :HIDDEN]
+    state["pairEncoding.bias"] = state.pop("pair.0.bias")
+    state["pairContext.weight"] = weight[:, HIDDEN:]
+    for old, new in ((2, 1), (4, 3)):
+        for name in ("weight", "bias"):
+            state[f"pair.{new}.{name}"] = state.pop(f"pair.{old}.{name}")
 
     model = HeldAssignment(len(mean))
     # the CMSSW PyTorch has no NumPy bridge

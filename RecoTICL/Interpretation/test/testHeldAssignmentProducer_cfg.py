@@ -53,7 +53,7 @@ assert process.ticlCandidateBeforeMoves.heldAssignment.getModuleLabel() == ""
 assert process.ticlHeldAssignment.candidates.getModuleLabel() == "ticlCandidateBeforeMoves"
 assert process.ticlHeldAssignment.minConfidence.value() == 0.5
 # ticlHeldAssignment keeps its inputs when the inputs of ticlCandidate change after the call.
-assert process.ticlHeldAssignment.tracks is not process.ticlCandidate.tracks
+assert process.ticlHeldAssignment.layerClusters is not process.ticlCandidate.layerClusters
 
 # A second call changes only minConfidence.
 _first = process.dumpPython()

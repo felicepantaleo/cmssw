@@ -52,7 +52,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           layerClustersToken_{consumes(config.getParameter<edm::InputTag>("layerClusters"))},
           timesToken_{consumes(config.getParameter<edm::InputTag>("layerClusterTimes"))},
           candidatesToken_{consumes(config.getParameter<edm::InputTag>("candidates"))},
-          tracksToken_{consumes(config.getParameter<edm::InputTag>("tracks"))},
           trackstersToken_{consumes(config.getParameter<edm::InputTag>("tracksters"))},
           fieldToken_{esConsumes()},
           propagatorToken_{esConsumes(edm::ESInputTag("", config.getParameter<std::string>("propagator")))},
@@ -62,19 +61,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           confidencePutToken_{produces("confidence")},
           signaturePutToken_{produces("candidateSignature")},
           minConfidence_{config.getParameter<double>("minConfidence")},
-          minTrackPt_{config.getParameter<double>("minTrackPt")},
-          maxPairs_{config.getParameter<uint32_t>("maxPairs")},
-          saveFeatures_{config.getParameter<bool>("saveFeatures")},
-          model_{config.getParameter<edm::FileInPath>("model").fullPath()} {
-      if (maxPairs_ == 0)
-        throw cms::Exception("Configuration") << "maxPairs must be above 0";
-      if (saveFeatures_) {
-        pairLayerClusterPutToken_ = produces("pairLayerCluster");
-        pairCandidatePutToken_ = produces("pairCandidate");
-        pairProbabilityPutToken_ = produces("pairProbability");
-        featuresPutToken_ = produces("features");
-      }
-    }
+          model_{config.getParameter<edm::FileInPath>("model").fullPath()} {}
 
     static void fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
       edm::ParameterSetDescription desc;
@@ -82,7 +69,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<edm::InputTag>("layerClusterTimes", edm::InputTag("hgcalMergeLayerClusters", "timeLayerCluster"));
       desc.add<edm::InputTag>("candidates", edm::InputTag("ticlCandidateBeforeMoves"))
           ->setComment("Candidates of TICLCandidateArbitrationProducer with candidate tracksters, before any move.");
-      desc.add<edm::InputTag>("tracks", edm::InputTag("generalTracks"));
       desc.add<edm::InputTag>("tracksters", edm::InputTag("ticlTracksterInterpretations"))
           ->setComment("Final tracksters.");
       desc.add<std::string>("propagator", "PropagatorWithMaterial");
@@ -91,12 +77,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           ->setComment("TorchScript file of test/exportHeldAssignmentToTorchScript.py.");
       desc.add<double>("minConfidence", 0.5)
           ->setComment("Smallest probability of the destination candidate for a move; 0: no threshold.");
-      desc.add<double>("minTrackPt", 0.5)->setComment("Smallest pT of a track that gives the axis of its candidate.");
-      desc.add<uint32_t>("maxPairs", 2048)
-          ->setComment(
-              "Largest number of pairs per forward pass. A layer cluster with more pairs has a pass of its own.");
-      desc.add<bool>("saveFeatures", false)
-          ->setComment("Also produce the pairs, their features [pairs x 58] and their probabilities, for tests.");
       descriptions.addWithDefaultLabel(desc);
     }
 
@@ -117,8 +97,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       const auto nHeld = features.heldLayerClusters().size();
 
       std::vector<Move> moves;
-      std::vector<int> pairLayerCluster, pairCandidate;
-      std::vector<float> pairProbability, pairFeatures;
       if (nHeld > 0) {
         torch::QueueGuard guard(event.queue());
         // No run-time optimisation of the graph: the number of pairs changes with each pass.
@@ -126,11 +104,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         const auto device = model_.device();
         Batch batch;
         for (std::size_t first = 0, last = 0; first < nHeld; first = last) {
-          last = features.fill(first, nHeld, maxPairs_, batch);
+          last = features.fill(first, kMaxPairs, batch);
           if (batch.group.empty())
             continue;
           const auto nPairs = static_cast<int64_t>(batch.group.size());
-          const auto nGroups = batch.groups;
+          const auto nGroups = static_cast<int64_t>(batch.layerCluster.size());
           // The host tensors are views of the batch.
           std::vector<::torch::IValue> in;
           in.emplace_back(
@@ -143,16 +121,11 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           const auto none = out->elements()[1].toTensor().to(::torch::kCPU).contiguous();
           if (pair.numel() != nPairs || none.numel() != nGroups)
             throw cms::Exception("HeldAssignmentProducer") << "the model gave tensors of the wrong size";
-          const std::span<const float> pairSpan(pair.data_ptr<float>(), nPairs);
-          const std::span<const float> noneSpan(none.data_ptr<float>(), nGroups);
-          features.selectMoves(first, batch, pairSpan, noneSpan, minConfidence_, moves);
-          if (saveFeatures_) {
-            for (const auto group : batch.group)
-              pairLayerCluster.push_back(features.heldLayerClusters()[first + group]);
-            pairCandidate.insert(pairCandidate.end(), batch.candidate.begin(), batch.candidate.end());
-            pairProbability.insert(pairProbability.end(), pairSpan.begin(), pairSpan.end());
-            pairFeatures.insert(pairFeatures.end(), batch.features.begin(), batch.features.end());
-          }
+          features.selectMoves(batch,
+                               std::span(pair.data_ptr<float>(), nPairs),
+                               std::span(none.data_ptr<float>(), nGroups),
+                               minConfidence_,
+                               moves);
         }
       }
 
@@ -170,20 +143,18 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       event.emplace(candidatePutToken_, std::move(candidate));
       event.emplace(confidencePutToken_, std::move(confidence));
       event.emplace(signaturePutToken_, std::move(signature));
-      if (saveFeatures_) {
-        event.emplace(pairLayerClusterPutToken_, std::move(pairLayerCluster));
-        event.emplace(pairCandidatePutToken_, std::move(pairCandidate));
-        event.emplace(pairProbabilityPutToken_, std::move(pairProbability));
-        event.emplace(featuresPutToken_, std::move(pairFeatures));
-      }
     }
 
   private:
-    // |eta| window of the tracks that give the axis of their candidate.
+    // Acceptance of the tracks that give the axis of their candidate.
     static constexpr double kMinTrackAbsEta = 1.2;
     static constexpr double kMaxTrackAbsEta = 3.5;
+    static constexpr double kMinTrackPt = 0.5;  // GeV
+    // Largest number of pairs per forward pass: it limits the device memory. A layer cluster with more pairs has a pass
+    // of its own.
+    static constexpr std::size_t kMaxPairs = 2048;
 
-    // The columns of the event with a mantissa of 14 bits, and the signature of the candidates.
+    // The state of the event with a mantissa of 14 bits, and the signature of the candidates.
     ::ticl::heldAssignment::Inputs readInputs(device::Event const& event,
                                               device::EventSetup const& setup,
                                               std::vector<unsigned int>& signature) const {
@@ -194,80 +165,72 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       auto const& times = event.get(timesToken_);
       auto const& tracksters = event.get(trackstersToken_);
       const auto nClusters = layerClusters->size();
-      for (auto* column : {&in.lcEnergy, &in.lcX, &in.lcY, &in.lcZ, &in.lcTime, &in.lcTimeError})
-        column->reserve(nClusters);
-      for (auto* column : {&in.lcHadronic, &in.lcSilicon, &in.lcUsable})
-        column->reserve(nClusters);
-      in.lcCells.reserve(nClusters);
-      in.lcTrackster.assign(nClusters, -1);
-      for (std::size_t t = 0; t < tracksters.size(); ++t)
-        for (const auto v : tracksters[t].vertices()) {
-          if (v >= nClusters)
-            throw cms::Exception("LogicError") << "HeldAssignmentProducer: the trackster " << t
-                                               << " holds the layer cluster " << v << " of " << nClusters;
-          if (in.lcTrackster[v] < 0)
-            in.lcTrackster[v] = static_cast<int>(t);
-        }
+      in.layerClusters.reserve(nClusters);
       for (std::size_t lc = 0; lc < nClusters; ++lc) {
         auto const& cluster = (*layerClusters)[lc];
         const auto det = cluster.seed().det();
         const bool silicon = det == DetId::HGCalEE || det == DetId::HGCalHSi;
         auto const& time = times[edm::Ref<std::vector<reco::CaloCluster>>(layerClusters, lc)];
-        in.lcEnergy.push_back(reducedPrecision(cluster.energy()));
-        in.lcX.push_back(reducedPrecision(cluster.x()));
-        in.lcY.push_back(reducedPrecision(cluster.y()));
-        in.lcZ.push_back(reducedPrecision(cluster.z()));
-        in.lcTime.push_back(reducedPrecision(time.first));
-        in.lcTimeError.push_back(reducedPrecision(time.second));
-        in.lcCells.push_back(static_cast<int>(cluster.hitsAndFractions().size()));
-        in.lcHadronic.push_back(det != DetId::HGCalEE);
-        in.lcSilicon.push_back(silicon);
-        // a silicon layer cluster with one cell is not usable
-        in.lcUsable.push_back(cluster.size() > 1 || !silicon);
+        in.layerClusters.push_back({.energy = reducedPrecision(cluster.energy()),
+                                    .x = reducedPrecision(cluster.x()),
+                                    .y = reducedPrecision(cluster.y()),
+                                    .z = reducedPrecision(cluster.z()),
+                                    .time = reducedPrecision(time.first),
+                                    .timeError = reducedPrecision(time.second),
+                                    .cells = static_cast<int>(cluster.hitsAndFractions().size()),
+                                    .hadronic = det != DetId::HGCalEE,
+                                    .silicon = silicon,
+                                    // a silicon layer cluster with one cell is not usable
+                                    .usable = cluster.size() > 1 || !silicon});
       }
 
+      in.tracksters.reserve(tracksters.size());
       for (auto const& t : tracksters) {
         using Type = ::ticl::Trackster::ParticleType;
-        in.tsRawEnergy.push_back(reducedPrecision(t.raw_energy()));
-        in.tsRawEmEnergy.push_back(reducedPrecision(t.raw_em_energy()));
-        in.tsX.push_back(reducedPrecision(t.barycenter().x()));
-        in.tsY.push_back(reducedPrecision(t.barycenter().y()));
-        in.tsZ.push_back(reducedPrecision(t.barycenter().z()));
-        in.tsEmProbability.push_back(reducedPrecision(
-            t.id_probability(Type::photon) + t.id_probability(Type::electron) + t.id_probability(Type::neutral_pion)));
-        in.tsHadProbability.push_back(
-            reducedPrecision(t.id_probability(Type::charged_hadron) + t.id_probability(Type::neutral_hadron)));
+        for (const auto v : t.vertices()) {
+          if (v >= nClusters)
+            throw cms::Exception("LogicError") << "HeldAssignmentProducer: the trackster " << in.tracksters.size()
+                                               << " holds the layer cluster " << v << " of " << nClusters;
+          if (auto& trackster = in.layerClusters[v].trackster; trackster < 0)
+            trackster = static_cast<int>(in.tracksters.size());
+        }
+        in.tracksters.push_back(
+            {.rawEnergy = reducedPrecision(t.raw_energy()),
+             .rawEmEnergy = reducedPrecision(t.raw_em_energy()),
+             .x = reducedPrecision(t.barycenter().x()),
+             .y = reducedPrecision(t.barycenter().y()),
+             .z = reducedPrecision(t.barycenter().z()),
+             .emProbability = reducedPrecision(t.id_probability(Type::photon) + t.id_probability(Type::electron) +
+                                               t.id_probability(Type::neutral_pion)),
+             .hadProbability =
+                 reducedPrecision(t.id_probability(Type::charged_hadron) + t.id_probability(Type::neutral_hadron))});
       }
 
       auto const& field = setup.getData(fieldToken_);
       auto const& propagator = setup.getData(propagatorToken_);
-      const auto tracks = event.getHandle(tracksToken_);
       auto const& candidates = event.get(candidatesToken_);
+      in.candidates.reserve(candidates.size());
       for (std::size_t c = 0; c < candidates.size(); ++c) {
         auto const& candidate = candidates[c];
-        const bool hasTrack = candidate.trackPtr().isNonnull();
-        if (hasTrack && candidate.trackPtr().id() != tracks.id())
-          throw cms::Exception("LogicError")
-              << "HeldAssignmentProducer: the track of the candidate " << c << " is not in the collection tracks";
-        in.candidateEnergy.push_back(reducedPrecision(candidate.energy()));
-        in.candidatePt.push_back(reducedPrecision(candidate.pt()));
-        in.candidatePdgId.push_back(candidate.pdgId());
-        in.candidateTrack.push_back(hasTrack ? static_cast<int>(candidate.trackPtr().key()) : -1);
-        if (hasTrack) {
-          auto const& track = *candidate.trackPtr();
-          if (track.pt() >= minTrackPt_ && std::abs(track.eta()) >= kMinTrackAbsEta &&
-              std::abs(track.eta()) <= kMaxTrackAbsEta) {
-            const auto impact = ::ticl::propagateToHGCalFront(track, &field, propagator, frontDisks_);
-            if (impact.valid) {
-              in.trackKey.push_back(static_cast<int>(candidate.trackPtr().key()));
-              in.trackP.push_back(reducedPrecision(track.p()));
-              in.trackPError.push_back(reducedPrecision(track.qoverpError() * track.p()));
-              in.trackX.push_back(reducedPrecision(impact.position.x()));
-              in.trackY.push_back(reducedPrecision(impact.position.y()));
-              in.trackZ.push_back(reducedPrecision(impact.position.z()));
-              in.trackDxDz.push_back(reducedPrecision(impact.direction.x() / impact.direction.z()));
-              in.trackDyDz.push_back(reducedPrecision(impact.direction.y() / impact.direction.z()));
-            }
+        auto const& trackPtr = candidate.trackPtr();
+        const bool hasTrack = trackPtr.isNonnull();
+        auto& input = in.candidates.emplace_back();
+        input.energy = reducedPrecision(candidate.energy());
+        input.pt = reducedPrecision(candidate.pt());
+        input.pdgId = candidate.pdgId();
+        input.hasTrack = hasTrack;
+        if (hasTrack && trackPtr->pt() >= kMinTrackPt && std::abs(trackPtr->eta()) >= kMinTrackAbsEta &&
+            std::abs(trackPtr->eta()) <= kMaxTrackAbsEta) {
+          const auto impact = ::ticl::propagateToHGCalFront(*trackPtr, &field, propagator, frontDisks_);
+          if (impact.valid) {
+            input.hasImpact = true;
+            input.trackP = reducedPrecision(trackPtr->p());
+            input.trackPError = reducedPrecision(trackPtr->qoverpError() * trackPtr->p());
+            input.trackX = reducedPrecision(impact.position.x());
+            input.trackY = reducedPrecision(impact.position.y());
+            input.trackZ = reducedPrecision(impact.position.z());
+            input.trackDxDz = reducedPrecision(impact.direction.x() / impact.direction.z());
+            input.trackDyDz = reducedPrecision(impact.direction.y() / impact.direction.z());
           }
         }
         // The fraction of each layer cluster in the tracksters of the candidate.
@@ -276,12 +239,10 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
           if (t.isNonnull())
             for (std::size_t k = 0; k < t->vertices().size(); ++k)
               fractions[t->vertices(k)] += 1.f / std::max(1.f, static_cast<float>(t->vertex_multiplicity(k)));
-        for (auto const& [lc, fraction] : fractions) {
-          in.holderCandidate.push_back(static_cast<int>(c));
-          in.holderLayerCluster.push_back(static_cast<int>(lc));
-          in.holderFraction.push_back(reducedPrecision(std::min(1.f, fraction)));
-        }
-        ::ticl::heldAssignment::appendCandidateSignature(in.candidateTrack.back(), fractions, signature);
+        for (auto const& [lc, fraction] : fractions)
+          in.holders.push_back({static_cast<int>(c), static_cast<int>(lc), reducedPrecision(std::min(1.f, fraction))});
+        ::ticl::heldAssignment::appendCandidateSignature(
+            hasTrack ? static_cast<int>(trackPtr.key()) : -1, fractions, signature);
       }
       return in;
     }
@@ -289,7 +250,6 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const edm::EDGetTokenT<std::vector<reco::CaloCluster>> layerClustersToken_;
     const edm::EDGetTokenT<edm::ValueMap<std::pair<float, float>>> timesToken_;
     const edm::EDGetTokenT<std::vector<TICLCandidate>> candidatesToken_;
-    const edm::EDGetTokenT<std::vector<reco::Track>> tracksToken_;
     const edm::EDGetTokenT<std::vector<::ticl::Trackster>> trackstersToken_;
     const edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> fieldToken_;
     const edm::ESGetToken<Propagator, TrackingComponentsRecord> propagatorToken_;
@@ -297,11 +257,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
     const edm::EDPutTokenT<std::vector<int>> layerClusterPutToken_, candidatePutToken_;
     const edm::EDPutTokenT<std::vector<float>> confidencePutToken_;
     const edm::EDPutTokenT<std::vector<unsigned int>> signaturePutToken_;
-    edm::EDPutTokenT<std::vector<int>> pairLayerClusterPutToken_, pairCandidatePutToken_;
-    edm::EDPutTokenT<std::vector<float>> pairProbabilityPutToken_, featuresPutToken_;
-    const double minConfidence_, minTrackPt_;
-    const uint32_t maxPairs_;
-    const bool saveFeatures_;
+    const double minConfidence_;
     torch::AlpakaModel model_;
     std::array<std::unique_ptr<GeomDet>, 2> frontDisks_;
   };

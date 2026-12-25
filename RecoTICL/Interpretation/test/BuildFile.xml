@@ -25,6 +25,8 @@
   <use name="catch2"/>
 </bin>
 <bin name="testHeldAssignment" file="HeldAssignment_t.cpp">
+  <use name="FWCore/ParameterSet"/>
+  <use name="PhysicsTools/PyTorch"/>
   <use name="RecoTICL/Interpretation"/>
   <use name="catch2"/>
 </bin>

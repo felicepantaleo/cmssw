@@ -1,12 +1,15 @@
-#include <cmath>
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <vector>
 
-#include <catch2/catch_all.hpp>
-
+#include "FWCore/ParameterSet/interface/FileInPath.h"
 #include "FWCore/Utilities/interface/Exception.h"
+#include "PhysicsTools/PyTorch/interface/Model.h"
 #include "RecoTICL/Interpretation/interface/HeldAssignment.h"
+
+// after the torch headers, which define macros with the names of catch2
+#include <catch2/catch_all.hpp>
 
 namespace {
   using namespace ticl::heldAssignment;
@@ -15,24 +18,11 @@ namespace {
   // layer cluster 1; candidate 1 holds the other half and layer cluster 2, which is far from the others.
   Inputs twoCandidates() {
     Inputs in;
-    in.lcEnergy = {2.f, 1.f, 1.f};
-    in.lcX = {10.f, 12.f, -100.f};
-    in.lcY = {0.f, 0.f, 0.f};
-    in.lcZ = {330.f, 330.f, 330.f};
-    in.lcTime = {0.f, 0.f, 0.f};
-    in.lcTimeError = {-1.f, -1.f, -1.f};
-    in.lcCells = {4, 3, 2};
-    in.lcHadronic = {0, 0, 0};
-    in.lcSilicon = {1, 1, 1};
-    in.lcUsable = {1, 1, 1};
-    in.lcTrackster = {-1, -1, -1};
-    in.candidateEnergy = {2.5f, 1.5f};
-    in.candidatePt = {5.f, 5.f};
-    in.candidatePdgId = {22, 130};
-    in.candidateTrack = {-1, -1};
-    in.holderCandidate = {0, 0, 1, 1};
-    in.holderLayerCluster = {0, 1, 1, 2};
-    in.holderFraction = {1.f, 0.5f, 0.5f, 1.f};
+    in.layerClusters = {{.energy = 2.f, .x = 10.f, .z = 330.f, .cells = 4},
+                        {.energy = 1.f, .x = 12.f, .z = 330.f, .cells = 3},
+                        {.energy = 1.f, .x = -100.f, .z = 330.f, .cells = 2}};
+    in.candidates = {{.energy = 2.5f, .pt = 5.f, .pdgId = 22}, {.energy = 1.5f, .pt = 5.f, .pdgId = 130}};
+    in.holders = {{0, 0, 1.f}, {0, 1, 0.5f}, {1, 1, 0.5f}, {1, 2, 1.f}};
     return in;
   }
 
@@ -58,37 +48,27 @@ TEST_CASE("Pairs and features of held layer clusters", "[HeldAssignment]") {
   const Features features(inputs);
   REQUIRE(features.heldLayerClusters() == std::vector<int>{0, 1, 2});
 
+  // The axis of candidate 0 passes at x = 10.4 cm; the axis of candidate 1 is more than 15 cm from every layer
+  // cluster. Layer cluster 0 is whole in its only candidate, so it gives no pair.
   Batch batch;
-  REQUIRE(features.fill(0, 3, kNoLimit, batch) == 3);
-  REQUIRE(batch.groups == 3);
-  // The axis of candidate 0 passes at x = 10.4 cm; the axis of candidate 1 is more than 15 cm from every layer cluster.
-  REQUIRE(batch.group == std::vector<int64_t>{0, 1});
-  REQUIRE(batch.candidate == std::vector<int>{0, 0});
-  REQUIRE(batch.features.size() == 2 * kFeatures);
-  CHECK(feature(batch, 0, 0) == Catch::Approx(std::log(2.)));
-  CHECK(feature(batch, 0, 13) == Catch::Approx(0.4).epsilon(1e-5));
-  CHECK(feature(batch, 1, 13) == Catch::Approx(1.6).epsilon(1e-5));
-  CHECK(feature(batch, 0, 23) == 1.f);
-  CHECK(feature(batch, 1, 23) == 0.5f);
+  REQUIRE(features.fill(0, kNoLimit, batch) == 3);
+  REQUIRE(batch.layerCluster == std::vector<int>{1});
+  REQUIRE(batch.group == std::vector<int64_t>{0});
+  REQUIRE(batch.candidate == std::vector<int>{0});
+  REQUIRE(batch.features.size() == kFeatures);
+  CHECK(feature(batch, 0, 0) == Catch::Approx(0.).margin(1e-6));
+  CHECK(feature(batch, 0, 13) == Catch::Approx(1.6).epsilon(1e-5));
+  CHECK(feature(batch, 0, 23) == 0.5f);
   CHECK(feature(batch, 0, 27) == 1.f);
   // pdgId 22 is electromagnetic
   CHECK(feature(batch, 0, 30) == 1.f);
-  // the neighbour of layer cluster 0 is layer cluster 1, at 2 cm; candidate 0 holds half of it
+  // the neighbour of layer cluster 1 is layer cluster 0, at 2 cm; candidate 0 holds it whole
   CHECK(feature(batch, 0, 32) == Catch::Approx(2.));
-  CHECK(feature(batch, 0, 34) == Catch::Approx(0.5));
-
-  SECTION("A range gives the same rows") {
-    Batch second;
-    REQUIRE(features.fill(1, 2, kNoLimit, second) == 2);
-    REQUIRE(second.group == std::vector<int64_t>{0});
-    for (std::size_t k = 0; k < kFeatures; ++k)
-      CHECK(feature(second, 0, k) == feature(batch, 1, k));
-  }
+  CHECK(feature(batch, 0, 34) == Catch::Approx(1.));
 
   SECTION("A layer cluster moves when it is not whole in its best candidate") {
-    const std::vector<float> pair{0.9f, 0.9f}, none{0.05f, 0.05f, 0.f};
     std::vector<Move> moves;
-    features.selectMoves(0, batch, pair, none, 0., moves);
+    features.selectMoves(batch, std::vector<float>{0.9f}, std::vector<float>{0.05f}, 0., moves);
     REQUIRE(moves.size() == 1);
     CHECK(moves[0].layerCluster == 1);
     CHECK(moves[0].candidate == 0);
@@ -97,46 +77,71 @@ TEST_CASE("Pairs and features of held layer clusters", "[HeldAssignment]") {
 
   SECTION("No move below minConfidence or below the probability of none") {
     std::vector<Move> moves;
-    features.selectMoves(0, batch, std::vector<float>{0.9f, 0.9f}, std::vector<float>{0.05f, 0.05f, 0.f}, 0.95, moves);
-    CHECK(moves.empty());
-    features.selectMoves(0, batch, std::vector<float>{0.3f, 0.3f}, std::vector<float>{0.6f, 0.6f, 0.f}, 0., moves);
+    features.selectMoves(batch, std::vector<float>{0.9f}, std::vector<float>{0.05f}, 0.95, moves);
+    features.selectMoves(batch, std::vector<float>{0.3f}, std::vector<float>{0.6f}, 0., moves);
     CHECK(moves.empty());
   }
 
   SECTION("The probabilities must have one value per pair and one value of none per layer cluster") {
     std::vector<Move> moves;
-    const std::vector<float> pair{0.9f, 0.9f}, none{0.05f, 0.05f, 0.f};
-    CHECK_THROWS_AS(features.selectMoves(0, batch, std::vector<float>{0.9f}, none, 0., moves), cms::Exception);
-    CHECK_THROWS_AS(features.selectMoves(0, batch, pair, std::vector<float>{0.05f, 0.05f}, 0., moves), cms::Exception);
+    CHECK_THROWS_AS(features.selectMoves(batch, {}, std::vector<float>{0.05f}, 0., moves), cms::Exception);
+    CHECK_THROWS_AS(features.selectMoves(batch, std::vector<float>{0.9f}, {}, 0., moves), cms::Exception);
     CHECK(moves.empty());
   }
 }
 
+TEST_CASE("The candidates of a layer cluster are all candidates with the axis within 15 cm", "[HeldAssignment]") {
+  // Axes along a line in x, at 7 cm from each other at z = 400 cm, in both endcaps; one layer cluster in each endcap.
+  Inputs in;
+  constexpr int nCandidates = 80;
+  for (const float side : {-1.f, 1.f})
+    for (int c = 0; c < nCandidates; ++c) {
+      const float x = -276.5f + 7.f * c;
+      in.candidates.push_back({.energy = 5.f, .pt = 5.f, .pdgId = 130});
+      in.layerClusters.push_back({.energy = 5.f, .x = x, .y = 20.f, .z = side * 400.f});
+      in.holders.push_back({static_cast<int>(in.candidates.size()) - 1, static_cast<int>(in.holders.size()), 1.f});
+    }
+  const Features features(in);
+  Batch batch;
+  REQUIRE(features.fill(0, 1000000, batch) == in.layerClusters.size());
+  std::vector<std::vector<int>> found(in.layerClusters.size());
+  for (std::size_t k = 0; k < batch.group.size(); ++k)
+    found[batch.layerCluster[batch.group[k]]].push_back(batch.candidate[k]);
+  for (int l = 0; l < static_cast<int>(found.size()); ++l) {
+    std::sort(found[l].begin(), found[l].end());
+    std::vector<int> expected;
+    for (int c = l - 2; c <= l + 2; ++c)
+      if (c >= 0 && c < static_cast<int>(found.size()) && c / nCandidates == l / nCandidates)
+        expected.push_back(c);
+    CHECK(found[l] == expected);
+  }
+}
+
 TEST_CASE("A batch of pairs stops at the limit", "[HeldAssignment]") {
-  // Layer cluster 2 is now near the others: the axes of the two candidates are within 15 cm of every layer cluster.
+  // Layer cluster 2 is near the others: the axes of the two candidates are within 15 cm of every layer cluster.
   auto inputs = twoCandidates();
-  inputs.lcX[2] = 14.f;
+  inputs.layerClusters[2].x = 14.f;
   const Features features(inputs);
   Batch all;
-  REQUIRE(features.fill(0, 3, kNoLimit, all) == 3);
+  REQUIRE(features.fill(0, kNoLimit, all) == 3);
+  REQUIRE(all.layerCluster == std::vector<int>{0, 1, 2});
   REQUIRE(all.group == std::vector<int64_t>{0, 0, 1, 1, 2, 2});
 
   Batch batch;
   SECTION("A layer cluster with more pairs than the limit is taken alone") {
     for (std::size_t first = 0; first < 3; ++first) {
-      REQUIRE(features.fill(first, 3, 1, batch) == first + 1);
-      REQUIRE(batch.groups == 1);
+      REQUIRE(features.fill(first, 1, batch) == first + 1);
+      REQUIRE(batch.layerCluster == std::vector<int>{static_cast<int>(first)});
       REQUIRE(batch.group == std::vector<int64_t>{0, 0});
     }
   }
 
   SECTION("The range stops before the layer cluster that exceeds the limit") {
-    REQUIRE(features.fill(0, 3, 3, batch) == 1);
-    REQUIRE(features.fill(0, 3, 4, batch) == 2);
-    REQUIRE(features.fill(0, 3, 5, batch) == 2);
-    REQUIRE(batch.groups == 2);
+    REQUIRE(features.fill(0, 3, batch) == 1);
+    REQUIRE(features.fill(0, 5, batch) == 2);
+    REQUIRE(features.fill(0, 4, batch) == 2);
     REQUIRE(batch.group == std::vector<int64_t>{0, 0, 1, 1});
-    REQUIRE(features.fill(2, 3, 5, batch) == 3);
+    REQUIRE(features.fill(2, 5, batch) == 3);
     REQUIRE(batch.group == std::vector<int64_t>{0, 0});
     // the rows do not depend on the range
     for (std::size_t pair = 0; pair < 2; ++pair) {
@@ -147,41 +152,58 @@ TEST_CASE("A batch of pairs stops at the limit", "[HeldAssignment]") {
   }
 }
 
-TEST_CASE("The features refuse bad inputs", "[HeldAssignment]") {
+TEST_CASE("Inputs that the features do not use", "[HeldAssignment]") {
   auto inputs = twoCandidates();
 
-  SECTION("Columns of different sizes") {
-    inputs.lcTimeError.pop_back();
+  SECTION("A holder out of range is refused") {
+    inputs.holders[3].layerCluster = 3;
     CHECK_THROWS_AS(Features(inputs), cms::Exception);
   }
 
-  SECTION("A holder out of range") {
-    inputs.holderLayerCluster[3] = 3;
-    CHECK_THROWS_AS(Features(inputs), cms::Exception);
-  }
-
-  SECTION("A held layer cluster with a position that is not finite") {
-    inputs.lcZ[1] = std::numeric_limits<float>::quiet_NaN();
-    CHECK_THROWS_AS(Features(inputs), cms::Exception);
-    inputs.lcZ[1] = 330.f;
-    inputs.lcX[0] = std::numeric_limits<float>::infinity();
-    CHECK_THROWS_AS(Features(inputs), cms::Exception);
-  }
-
-  SECTION("A layer cluster that is not held can have any position") {
-    inputs.holderCandidate.pop_back();
-    inputs.holderLayerCluster.pop_back();
-    inputs.holderFraction.pop_back();
-    inputs.lcX[2] = std::numeric_limits<float>::quiet_NaN();
-    inputs.lcZ[2] = std::numeric_limits<float>::quiet_NaN();
+  SECTION("A layer cluster with a position that is not finite does not move") {
+    inputs.layerClusters[1].z = std::numeric_limits<float>::quiet_NaN();
+    inputs.layerClusters[0].x = std::numeric_limits<float>::infinity();
     const Features features(inputs);
-    CHECK(features.heldLayerClusters() == std::vector<int>{0, 1});
+    CHECK(features.heldLayerClusters() == std::vector<int>{2});
+    Batch batch;
+    CHECK(features.fill(0, kNoLimit, batch) == 1);
   }
 
-  SECTION("Held layer clusters too far apart for the cell grid") {
-    inputs.lcX[2] = 3.e9f;
-    CHECK_THROWS_AS(Features(inputs), cms::Exception);
+  SECTION("A layer cluster outside HGCAL does not move") {
+    inputs.layerClusters[1].x = 3.e9f;
+    inputs.layerClusters[2].z = 10.f;
+    const Features features(inputs);
+    Batch batch;
+    CHECK(features.fill(0, kNoLimit, batch) == 3);
+    CHECK(batch.group.empty());
   }
+}
+
+TEST_CASE("The network gives a probability for each pair and for no candidate", "[HeldAssignment]") {
+  auto inputs = twoCandidates();
+  inputs.layerClusters[2].x = 14.f;
+  const Features features(inputs);
+  Batch batch;
+  features.fill(0, kNoLimit, batch);
+  const auto nPairs = static_cast<int64_t>(batch.group.size());
+  const auto nGroups = static_cast<int64_t>(batch.layerCluster.size());
+  cms::torch::Model model(
+      edm::FileInPath("RecoTICL/Interpretation/data/heldAssignment/heldAssignment_s1.pt").fullPath());
+  std::vector<torch::IValue> in{
+      torch::from_blob(batch.features.data(), {nPairs, static_cast<int64_t>(kFeatures)}, torch::kFloat),
+      torch::from_blob(batch.group.data(), {nPairs}, torch::kLong),
+      nGroups};
+  const auto out = model.forward(in).toTuple();
+  const auto pair = out->elements()[0].toTensor(), none = out->elements()[1].toTensor();
+  REQUIRE(pair.numel() == nPairs);
+  REQUIRE(none.numel() == nGroups);
+  std::vector<float> sum(none.data_ptr<float>(), none.data_ptr<float>() + nGroups);
+  for (int64_t k = 0; k < nPairs; ++k) {
+    CHECK(pair.data_ptr<float>()[k] >= 0.f);
+    sum[batch.group[k]] += pair.data_ptr<float>()[k];
+  }
+  for (const float s : sum)
+    CHECK(s == Catch::Approx(1.).epsilon(1e-5));
 }
 
 TEST_CASE("Signature of the candidates", "[HeldAssignment]") {

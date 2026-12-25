@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <span>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Inputs of the held-assignment network: the pairs (held layer cluster, candidate) and their features. A layer cluster
@@ -15,42 +15,46 @@ namespace ticl::heldAssignment {
 
   inline constexpr std::size_t kFeatures = 58;
 
-  // The state of one event, as columns. The network is trained on these columns with a mantissa of 14 bits: fill the
-  // float columns through reducedPrecision().
+  // The state of one event. The network is trained with a mantissa of 14 bits: fill the floats through
+  // reducedPrecision().
+  struct LayerCluster {
+    float energy = 0.f, x = 0.f, y = 0.f, z = 0.f;
+    float time = 0.f, timeError = -1.f;
+    int cells = 1;
+    bool hadronic = false, silicon = true, usable = true;
+    int trackster = -1;  // the first final trackster that holds the layer cluster, -1 for none
+  };
+  struct FinalTrackster {
+    float rawEnergy = 0.f, rawEmEnergy = 0.f, x = 0.f, y = 0.f, z = 0.f, emProbability = 0.f, hadProbability = 0.f;
+  };
+  struct Candidate {
+    float energy = 0.f, pt = 0.f;
+    int pdgId = 0;
+    bool hasTrack = false;
+    // A track with an impact on the HGCAL front: momentum, relative momentum error, impact position and slopes.
+    bool hasImpact = false;
+    float trackP = 0.f, trackPError = 0.f, trackX = 0.f, trackY = 0.f, trackZ = 0.f, trackDxDz = 0.f, trackDyDz = 0.f;
+  };
+  // The fraction of a layer cluster that a candidate holds; each pair is given once.
+  struct Holder {
+    int candidate, layerCluster;
+    float fraction;
+  };
   struct Inputs {
-    // layer clusters
-    std::vector<float> lcEnergy, lcX, lcY, lcZ, lcTime, lcTimeError;
-    std::vector<int> lcCells;
-    std::vector<uint8_t> lcHadronic, lcSilicon, lcUsable;
-    std::vector<int> lcTrackster;  // the first final trackster that holds the layer cluster, -1 for none
-    // final tracksters
-    std::vector<float> tsRawEnergy, tsRawEmEnergy, tsX, tsY, tsZ, tsEmProbability, tsHadProbability;
-    // tracks with an impact on the HGCAL front: key in the track collection, momentum, relative momentum error,
-    // impact position and slopes dx/dz, dy/dz
-    std::vector<int> trackKey;
-    std::vector<float> trackP, trackPError, trackX, trackY, trackZ, trackDxDz, trackDyDz;
-    // candidates; candidateTrack is the key of the track, -1 for none
-    std::vector<float> candidateEnergy, candidatePt;
-    std::vector<int> candidatePdgId, candidateTrack;
-    // holders: candidate, layer cluster and the fraction that the candidate holds; each pair is given once
-    std::vector<int> holderCandidate, holderLayerCluster;
-    std::vector<float> holderFraction;
+    std::vector<LayerCluster> layerClusters;
+    std::vector<FinalTrackster> tracksters;
+    std::vector<Candidate> candidates;
+    std::vector<Holder> holders;  // in increasing order of candidate
   };
 
   float reducedPrecision(double value);
 
-  // The pairs of a range of held layer clusters, ordered by layer cluster and then by distance.
+  // Pairs of consecutive held layer clusters, ordered by layer cluster and then by distance.
   struct Batch {
-    int64_t groups = 0;           // number of layer clusters in the range
-    std::vector<int64_t> group;   // position of the layer cluster in the range
-    std::vector<int> candidate;   // candidate of the pair
-    std::vector<float> features;  // [pairs, kFeatures], row-major
-    void clear() {
-      groups = 0;
-      group.clear();
-      candidate.clear();
-      features.clear();
-    }
+    std::vector<int> layerCluster;  // the layer cluster of each group of pairs
+    std::vector<int64_t> group;     // the group of each pair
+    std::vector<int> candidate;     // the candidate of each pair
+    std::vector<float> features;    // [pairs, kFeatures], row-major
   };
 
   struct Move {
@@ -62,59 +66,86 @@ namespace ticl::heldAssignment {
   // The state of one event for the features. It keeps a reference to the inputs: they must outlive it.
   class Features {
   public:
-    // Throws when the columns of a group have different sizes, a holder is out of range, a held layer cluster has a
-    // position that is not finite, or the held layer clusters are too far apart for the cell grid.
+    // Throws when a holder is out of range.
     explicit Features(Inputs const& inputs);
     Features(Inputs&&) = delete;
 
-    // The held layer clusters, in increasing order.
+    // The held layer clusters with a finite position, in increasing order.
     std::vector<int> const& heldLayerClusters() const { return held_; }
 
-    // Fills the pairs and the features of the held layer clusters [first, end) of heldLayerClusters() and returns
-    // end. The range stops at last, or before the layer cluster whose pairs would make the batch larger than maxPairs;
-    // a batch without pairs takes the next layer cluster with all its pairs.
-    std::size_t fill(std::size_t first, std::size_t last, std::size_t maxPairs, Batch& batch) const;
+    // Fills the pairs and the features of the layer clusters [first, end) of heldLayerClusters() and returns end. The
+    // range stops before the layer cluster whose pairs would make the batch larger than maxPairs; a batch without pairs
+    // takes the next layer cluster with all its pairs. A layer cluster that cannot move gives no pair.
+    std::size_t fill(std::size_t first, std::size_t maxPairs, Batch& batch) const;
 
-    // Appends the moves of the held layer clusters of the batch that fill() made from first: a layer cluster moves
-    // whole to the pair with the highest probability, when that probability is above the probability of "none" (one
-    // value per layer cluster of the range), is at least minConfidence, and the layer cluster is not already whole in
-    // that candidate.
-    void selectMoves(std::size_t first,
-                     Batch const& batch,
+    // Appends the moves of the layer clusters of the batch: a layer cluster moves whole to the pair with the highest
+    // probability, when that probability is above the probability of "none" (one value per group), is at least
+    // minConfidence, and the layer cluster is not already whole in that candidate.
+    void selectMoves(Batch const& batch,
                      std::span<const float> pairProbability,
                      std::span<const float> noneProbability,
                      double minConfidence,
                      std::vector<Move>& moves) const;
 
   private:
-    double holderFraction(int layerCluster, int candidate) const;
-    double tracksterShare(int trackster, int candidate) const;
+    static constexpr int kDepthBins = 64;  // bins of 6 cm in |z| from 320 cm
+
+    struct LayerClusterState {
+      double time = 0.;                 // without the flight from the origin
+      double timeInverseVariance = 0.;  // 0: no time
+      int depthBin = 0;
+    };
+    struct CandidateState {
+      double energy = 0., hadEnergy = 0., barycentreZ = 0.;
+      double timeWeight = 0., timeSum = 0.;
+      double spread = 0.;                            // energy-weighted squared distance from the axis
+      std::array<double, 4> axis{{0., 0., 0., 0.}};  // x = axis[0] z + axis[2], y = axis[1] z + axis[3]
+      std::array<double, 3> depth{{0., 0., 0.}};     // |z| at 10, 50 and 90% of the energy
+      std::array<double, kDepthBins> depthEnergy{};
+      int holders = 0;
+      float momentum = 0.f, trackMomentum = 0.f, momentumError = 0.f;
+      float logMomentum = 0.f, logTrackMomentum = 0.f;
+      double logEnergy = 0., logHolders = 0., energyOverMomentum = 0., hadFraction = 0.;
+    };
+    struct TracksterState {
+      double heldEnergy = 0.;
+      std::vector<std::pair<int, double>> candidates;  // the candidates that share it and their energy of it
+    };
+    // A candidate that holds a layer cluster.
+    struct Share {
+      int candidate;
+      float fraction;
+      double energy;
+    };
+    // A held layer cluster in the grid of the neighbours.
+    struct Neighbour {
+      double x, y, scaledZ, energy;
+      int layerCluster;
+    };
+
+    void fillCandidates(std::vector<std::vector<int>>& endcaps);
+    void fillDepths();
+    void fillAxisGrid(std::vector<std::vector<int>> const& endcaps);
+    void fillNeighbourGrid();
+
+    std::span<const Share> sharesOf(int layerCluster) const {
+      return {shares_.data() + shareStart_[layerCluster], shares_.data() + shareStart_[layerCluster + 1]};
+    }
+    // The candidate that holds the layer cluster whole, -1 for none.
+    int wholeHolder(int layerCluster) const;
+    double energyOverTrackMomentum(CandidateState const& candidate, double added) const;
 
     Inputs const& in_;
-    std::size_t nL_, nC_, nT_;
-    std::vector<double> e_, x_, y_, z_;
     std::vector<int> held_;
-    // holders of each layer cluster, in the order of the inputs
-    std::vector<uint32_t> holderStart_, holderOrder_;
-    std::vector<double> holderEnergy_;
-    // candidates
-    std::vector<std::array<double, 4>> axis_;  // x = axis[0] z + axis[2], y = axis[1] z + axis[3]
-    std::array<std::vector<int>, 2> seeds_;    // usable candidates of the negative and of the positive endcap
-    std::vector<int> trackRow_, nHolders_;
-    std::vector<float> momentum_, trackMomentum_, momentumError_;
-    std::vector<double> energy_, barycentreZ_, hadEnergy_, spread_, timeWeight_, timeSum_, depthEnergy_;
-    std::vector<std::array<double, 3>> depth_;
-    // tracksters
-    std::unordered_map<uint64_t, double> tracksterEnergyInCandidate_;
-    std::vector<double> tracksterHeldEnergy_;
-    std::vector<int> tracksterCandidates_;
-    // layer clusters
-    std::vector<double> time_, timeInverseVariance_;
-    std::vector<uint8_t> hasTime_, depthBin_;
-    // held layer clusters in cells of (x, y, z / 2)
-    std::array<int, 3> cells_{};
-    std::array<double, 3> cellOrigin_{};
-    std::vector<uint32_t> cellStart_, cellContent_;
+    std::vector<LayerClusterState> layerClusters_;
+    std::vector<CandidateState> candidates_;
+    std::vector<TracksterState> tracksters_;
+    std::vector<uint32_t> shareStart_;  // shares of each layer cluster
+    std::vector<Share> shares_;
+    std::vector<uint32_t> axisStart_;  // candidates near each cell of (endcap, |z|, x, y)
+    std::vector<int> axisCandidates_;
+    std::vector<uint32_t> neighbourStart_;  // held layer clusters of each cell of (x, y, z / 2)
+    std::vector<Neighbour> neighbours_;
   };
 
   // Appends the signature of one candidate: the key of its track plus 1 (0 for trackKey -1), the number of its layer

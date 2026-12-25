@@ -26,7 +26,7 @@ def customiseHeldAssignment(process, minConfidence=0.5):
 
 def _customise(process, minConfidence, label, beforeLabel, heldLabel, scheduleLabel):
     candidate = getattr(process, label)
-    missing = [name for name in ("layerClusters", "candidateTracksters", "tracks", "interpretations", "propagator")
+    missing = [name for name in ("layerClusters", "candidateTracksters", "interpretations", "propagator")
                if not hasattr(candidate, name)]
     if missing:
         raise RuntimeError("customiseHeldAssignment: %s (%s) has no parameter %s"
@@ -46,7 +46,6 @@ def _customise(process, minConfidence, label, beforeLabel, heldLabel, scheduleLa
         layerClusters=copy.deepcopy(candidate.layerClusters),
         layerClusterTimes=copy.deepcopy(candidate.candidateTracksters.layerClustersTime),
         candidates=cms.InputTag(beforeLabel),
-        tracks=copy.deepcopy(candidate.tracks),
         tracksters=copy.deepcopy(tracksters),
         propagator=copy.deepcopy(candidate.propagator),
         minConfidence=cms.double(minConfidence),
@@ -65,7 +64,3 @@ def _customise(process, minConfidence, label, beforeLabel, heldLabel, scheduleLa
     # one thread for PyTorch on the host
     if not hasattr(process, "PyTorchService"):
         process.PyTorchService = cms.Service("PyTorchService")
-
-
-def customiseHeldAssignmentNoMinConfidence(process):
-    return customiseHeldAssignment(process, 0.0)
