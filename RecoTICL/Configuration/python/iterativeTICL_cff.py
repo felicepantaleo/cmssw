@@ -22,8 +22,6 @@ from RecoTICL.Superclustering.superclustering_cff import *
 from RecoTICL.Interpretation.mtdSoAProducer_cfi import mtdSoAProducer as _mtdSoAProducer
 # the ONNX Runtime based inference and linking algorithms require the ONNXService
 from PhysicsTools.ONNXRuntime.ONNXService_cfi import ONNXService
-# the TorchScript inference modules run with one torch thread and without run-time kernel compilation
-from PhysicsTools.PyTorch.PyTorchService_cfi import PyTorchService
 from Configuration.ProcessModifiers.ticlv5_TrackLinkingGNN_cff import ticlv5_TrackLinkingGNN
 
 from Configuration.ProcessModifiers.ticl_superclustering_mustache_ticl_cff import ticl_superclustering_mustache_ticl
@@ -302,6 +300,9 @@ ticl_v6.toModify(_electronMergedSeeds, EcalBasedSeeds="ticlElectronSeeds")
 # superclustering DNN on the identified tracksters. The results are converted to the host products under the same
 # labels, so the consumers do not change. With ticl_v6_host, these modules stay on the host.
 _ticlV6Heterogeneous = ticl_v6 & ~ticl_v6_host
+# The TorchScript models run with one torch thread and without run-time kernel compilation.
+ticlPyTorchService_ = _ticlV6Heterogeneous.makeProcessModifier(
+    lambda process: process.load("PhysicsTools.PyTorch.PyTorchService_cfi"))
 _ticlV6HeterogeneousAssembled = _v6(heterogeneous=True).assemble()
 
 
