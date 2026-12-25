@@ -92,7 +92,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       desc.add<double>("minConfidence", 0.5)
           ->setComment("Smallest probability of the destination candidate for a move; 0: no threshold.");
       desc.add<double>("minTrackPt", 0.5)->setComment("Smallest pT of a track that gives the axis of its candidate.");
-      desc.add<uint32_t>("maxPairs", 8192)
+      desc.add<uint32_t>("maxPairs", 2048)
           ->setComment(
               "Largest number of pairs per forward pass. A layer cluster with more pairs has a pass of its own.");
       desc.add<bool>("saveFeatures", false)
