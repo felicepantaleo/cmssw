@@ -136,7 +136,8 @@ TEST_CASE("PFN energy regression in TorchScript on the device", s_tag) {
       maxRelative = std::max(
           maxRelative, std::abs(double(result[r]) - reference[r]) / std::max(std::abs(double(reference[r])), 1e-6));
     std::cout << std::scientific << "rows " << rows << " max relative difference " << maxRelative << std::endl;
-    REQUIRE(maxRelative < 1e-5);
+    // PyTorch runs the convolutions in TF32, with a 10-bit mantissa, on the GPUs that have it
+    REQUIRE(maxRelative < 5e-4);
   }
 
   SECTION("the time of one event") {
