@@ -1,7 +1,6 @@
 #include <array>
 #include <cmath>
 #include <map>
-#include <span>
 #include <vector>
 
 #include <catch2/catch_all.hpp>
@@ -72,19 +71,10 @@ namespace {
       candidates.emplace_back(edm::Ptr<reco::Track>(), edm::Ptr<ticl::Trackster>(&tracksters[ts], ts));
       impacts.push_back({});
     }
-    std::vector<std::map<unsigned int, float>> fractions(const ticl::CandidateTrackstersParameters &par,
-                                                         std::span<const int> subClusterOf = {}) const {
+    std::vector<std::map<unsigned int, float>> fractions(const ticl::CandidateTrackstersParameters &par) const {
       auto impactOf = [this](unsigned int c) -> const ticl::TrackImpact & { return impacts[c]; };
-      return ticl::candidateLayerClusterFractions(candidates,
-                                                  kTracksterId,
-                                                  tracksters,
-                                                  trackToTrackster,
-                                                  trackMode,
-                                                  layerClusters,
-                                                  impactOf,
-                                                  par,
-                                                  {},
-                                                  subClusterOf);
+      return ticl::candidateLayerClusterFractions(
+          candidates, kTracksterId, tracksters, trackToTrackster, trackMode, layerClusters, impactOf, par);
     }
   };
 
@@ -388,42 +378,4 @@ TEST_CASE("with profileLength the track with the largest expected energy density
   fractions = s.fractions(par);
   REQUIRE(fractionOf(fractions[0], 0) == 1.f);
   REQUIRE(fractionOf(fractions[1], 0) == 0.f);
-}
-
-TEST_CASE("with wholeFraction a sub-cluster goes whole to its main track within the budget", "[CandidateTracksters]") {
-  // Track 0 is the nearest track for 7 GeV of the 9 GeV sub-cluster, track 1 for 2 GeV; the radius is 3.5 cm.
-  auto fractionsOf = [](float p0, float wholeFraction) {
-    Scene s;
-    s.layerClusters = {
-        layerCluster(4.f, 10.5f, 0.f, 330.f), layerCluster(3.f, 11.f, 0.f, 330.f), layerCluster(2.f, 13.f, 0.f, 330.f)};
-    s.tracksters = {trackster({0, 1, 2}, 9.f, 9.f)};
-    s.tracks = {track(0.f, 0.f, p0), track(0.f, 0.f, 10.f)};
-    s.trackToTrackster = {0, 0};
-    s.trackMode = {kChargedHadron, kChargedHadron};
-    s.addCharged(0, 0, impactAt(10.f, 0.f));
-    s.addCharged(1, 0, impactAt(14.f, 0.f));
-    auto par = nearestParameters(1.3f);
-    par.wholeFraction = wholeFraction;
-    const std::vector<int> subClusterOf{0, 0, 0};
-    return s.fractions(par, subClusterOf);
-  };
-
-  // The budget of a 10 GeV track is 9.9 GeV: the sub-cluster goes whole to track 0.
-  auto fractions = fractionsOf(10.f, 0.7f);
-  for (unsigned int lc = 0; lc < 3; ++lc)
-    REQUIRE(fractionOf(fractions[0], lc) == 1.f);
-  REQUIRE(fractions[1].empty());
-
-  // Track 0 is the nearest track for less than 0.8 of the energy: each layer cluster goes to its nearest track.
-  fractions = fractionsOf(10.f, 0.8f);
-  REQUIRE(fractionOf(fractions[0], 0) == 1.f);
-  REQUIRE(fractionOf(fractions[0], 1) == 1.f);
-  REQUIRE(fractionOf(fractions[1], 2) == 1.f);
-
-  // The budget of a 5 GeV track is 4.8 GeV, below the 9 GeV of the sub-cluster: it does not go whole to track 0.
-  fractions = fractionsOf(5.f, 0.7f);
-  REQUIRE(fractionOf(fractions[0], 0) == 1.f);
-  REQUIRE(fractionOf(fractions[0], 1) == 0.f);
-  REQUIRE(fractionOf(fractions[1], 1) == 1.f);
-  REQUIRE(fractionOf(fractions[1], 2) == 1.f);
 }

@@ -1,9 +1,8 @@
 def customiseTICLv6HGCalWorkingPoint(process):
     """Offline TICLv6 with the HGCAL-only working point: ticlCLUEstering clusters the silicon layer clusters with 1
     cell, with a short reach and wider CE-E and CE-H silicon scales; ticlCandidate gives the shared layer clusters to
-    the tracks by the shower profile and gives whole CLUEstering tracksters to their main track; the track claim of
-    ticlTracksterInterpretations uses the local deficit of the jet tracks, the layer clusters of no trackster and the
-    whole hadronic leftovers, and protects the energetic neutral leftovers.
+    the tracks by the shower profile; the track claim of ticlTracksterInterpretations uses the local deficit of the jet
+    tracks, the layer clusters of no trackster and the whole hadronic leftovers.
 
     A process without ticlCLUEstering, ticlCandidate and ticlTracksterInterpretations is returned unchanged."""
     needed = ("ticlCLUEstering", "ticlCandidate", "ticlTracksterInterpretations")
@@ -24,14 +23,9 @@ def customiseTICLv6HGCalWorkingPoint(process):
     candidateTracksters.budgetScale = 2.0
     candidateTracksters.radius0 = 5.0
     candidateTracksters.profileLength = 0.7
-    candidateTracksters.wholeFraction = 0.7
 
     interpretations = process.ticlTracksterInterpretations
     interpretations.arbitrationTrackClaimJetLocalDeficit = True
-    interpretations.arbitrationTrackClaimJetLocalDeficitCapped = True
-    interpretations.arbitrationTrackClaimProtectNeutralEnergy = 5.0
     interpretations.arbitrationTrackClaimUnclusteredMinEnergy = 0.05
-    interpretations.arbitrationTrackClaimWholeDepositScale = 1.5
-    interpretations.arbitrationTrackClaimWholeMaxEnergy = 10.0
     interpretations.arbitrationTrackClaimWholeRadius0 = 8.0
     return process

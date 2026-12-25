@@ -16,5 +16,3 @@ mustThrow photonScoreWithoutProducts "photonMinScore > 0 needs eGammaScore and e
 mustThrow unreliableTrackZeroFraction "correctUnreliableTracks requires 0 < unreliableTrackMaxDepositFraction <= 1"
 mustThrow heldAssignmentWithoutCandidateTracksters "heldAssignment requires candidateTracksters"
 mustThrow profileLengthWithoutRadius "candidateTracksters.profileLength > 0 needs radius0 > 0"
-mustThrow wholeFractionAboveOne "candidateTracksters.wholeFraction must be in \[0, 1\]"
-mustThrow wholeFractionWithoutSubClusters "candidateTracksters.wholeFraction > 0 needs subClusters"

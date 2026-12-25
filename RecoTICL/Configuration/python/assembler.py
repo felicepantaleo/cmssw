@@ -459,7 +459,7 @@ def _build_candidate(overrides, target):
     if target.lc_tag() is not None:  # HLT-style: remap shared inputs
         ov["layerClusters"] = target.lc_tag()
         ov["candidateTracksters"] = base.candidateTracksters.clone(
-            layerClustersTime=target.lc_time_tag(), subClusters=[target.trackster_label("CLUEstering")])
+            layerClustersTime=target.lc_time_tag())
     ov.update(overrides or {})
     return base.clone(**ov)
 
