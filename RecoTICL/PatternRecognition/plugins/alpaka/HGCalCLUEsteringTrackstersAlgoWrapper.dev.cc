@@ -29,9 +29,9 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
   // The points are the layer clusters that are clustered, in the order of the layer clusters. Per point: the inputs of
   // CLUEstering and its output (the cluster index). The coordinates are dim1 = x / |z| / sigmaRef,
-  // dim2 = y / |z| / sigmaRef and dim3 = layer / layerScale, with sigmaRef the smallest sigmaT; sigmaT is the one of
-  // the HGCAL component of the point, relative to sigmaRef. Outside of the anonymous namespace, as nvcc warns about the
-  // unused members of a SoA layout with internal linkage.
+  // dim2 = y / |z| / sigmaRef and dim3 = layer / layerRef, with sigmaRef the smallest sigmaT and layerRef layerScale,
+  // both times unit (see run); sigmaT is the one of the HGCAL component of the point, relative to sigmaRef. Outside of
+  // the anonymous namespace, as nvcc warns about the unused members of a SoA layout with internal linkage.
   GENERATE_SOA_LAYOUT(HGCalCLUEsteringTrackstersPointsLayout,
                       SOA_COLUMN(float, dim1),
                       SOA_COLUMN(float, dim2),
@@ -41,6 +41,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                       SOA_COLUMN(uint32_t, tag),
                       SOA_COLUMN(float, sigmaT),
                       SOA_COLUMN(float, searchSigma),
+                      SOA_COLUMN(float, layerSearchSigma),
                       SOA_COLUMN(float, reach),
                       SOA_COLUMN(int, clusterIndex))
 
@@ -63,6 +64,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
       const float* sigmaT;
       const float* reach;  // in (0, 1]
+      float sigmaLayer;
 
       template <typename TPoints>
       ALPAKA_FN_HOST_ACC float operator()(const TPoints& points, std::size_t i, std::size_t j) const {
@@ -71,7 +73,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
         const float d1 = pi[0] - pj[0];
         const float d2 = pi[1] - pj[1];
         const float transverse = std::sqrt(d1 * d1 + d2 * d2) * 2.f / (sigmaT[i] + sigmaT[j]);
-        return std::max(transverse, std::abs(pi[2] - pj[2])) / std::min(reach[i], reach[j]);
+        return std::max(transverse, std::abs(pi[2] - pj[2]) / sigmaLayer) / std::min(reach[i], reach[j]);
       }
     };
 
@@ -193,22 +195,24 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       }
     };
 
-    // Per point: the sigma of its transverse search window. A neighbour j is within the distance R of point i only if
+    // Per point: the sigmas of its search window. A neighbour j is within the distance R of point i only if
     // their transverse distance, so the difference of their radii too, is at most R * (sigmaT_i + sigmaT_j) / 2: the
     // window of point i must cover the coarsest HGCAL component within reach along the layer axis and in radius, on its
-    // endcap. CLUEstering searches within R * searchSigma * sqrt(2) along each transverse coordinate.
+    // endcap. The reach of point i scales its window. CLUEstering searches within R * max(1, searchSigma * sqrt(2))
+    // along each coordinate.
     struct KernelSearchWindow {
       ALPAKA_FN_ACC void operator()(const Acc1D& acc,
                                     float maxDistance,
                                     int32_t layerReach,
+                                    float sigmaLayer,
                                     std::array<float, kComponents> relativeSigmaT,
                                     reco::CaloClusterDeviceCollection::ConstView layerClusters,
                                     const uint32_t* isPoint,
                                     const uint32_t* pointEnd,
                                     const ComponentExtents* extents,
                                     PointsDeviceCollection::View points) const {
-        // 1 / sqrt(2) rounded up, so that the window is never narrower than needed
-        constexpr float invSqrt2 = 0.70710681f;
+        // slightly above 1 / sqrt(2), so that the rounded window is never narrower than needed
+        constexpr float invSqrt2 = 0.7072f;
         for (auto i : uniform_elements(acc, layerClusters.position().metadata().size())) {
           if (not isPoint[i]) {
             continue;
@@ -231,7 +235,8 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
               coarsestSigmaT = std::max(coarsestSigmaT, relativeSigmaT[c]);
             }
           }
-          points[p].searchSigma() = 0.5f * (sigmaT + coarsestSigmaT) * invSqrt2;
+          points[p].searchSigma() = 0.5f * (sigmaT + coarsestSigmaT) * invSqrt2 * points[p].reach();
+          points[p].layerSearchSigma() = sigmaLayer * invSqrt2 * points[p].reach();
         }
       }
     };
@@ -313,8 +318,13 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
       return;
     }
 
-    // The coordinates are in units of the smallest sigmaT, and the sigmaT of the HGCAL components relative to it
-    const float sigmaRef = std::ranges::min(parameters.sigmaT);
+    // The coordinates are in units of the smallest sigmaT and of layerScale, times the power of two at or below the
+    // shortest reach: a search window cannot be narrower than one unit, and a power of two keeps the distances exact.
+    // The sigmaT of the HGCAL components and sigmaLayer are in these units.
+    const float unit = std::exp2(std::floor(std::log2(parameters.singleCellReach)));
+    const float sigmaRef = std::ranges::min(parameters.sigmaT) * unit;
+    const float layerRef = parameters.layerScale * unit;
+    const float sigmaLayer = 1.f / unit;
     std::array<float, kComponents> relativeSigmaT;
     for (uint32_t c = 0; c < kComponents; ++c) {
       relativeSigmaT[c] = parameters.sigmaT[c] / sigmaRef;
@@ -322,7 +332,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
 
     // Two points interact only within maxDistance: the gap between the endcaps is larger
     const float maxDistance = std::max(parameters.deltac, parameters.outlierDistance);
-    const float endcapGap = 2.f * maxDistance;
+    const float endcapGap = 2.f * maxDistance * sigmaLayer;
     const int32_t layerReach = static_cast<int32_t>(std::ceil(maxDistance * parameters.layerScale));
 
     // Point pointEnd[i] - 1 is layer cluster i, if isPoint[i]. The number of points is not known on the host yet, so
@@ -350,7 +360,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                         workDivLayerClusters,
                         KernelFillPoints{},
                         1.f / sigmaRef,
-                        1.f / parameters.layerScale,
+                        1.f / layerRef,
                         endcapGap,
                         parameters.rhocEtaExponent,
                         parameters.rhocPivotRadius,
@@ -366,6 +376,7 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                         KernelSearchWindow{},
                         maxDistance,
                         layerReach,
+                        sigmaLayer,
                         relativeSigmaT,
                         layerClusters,
                         isPoint.data(),
@@ -390,13 +401,15 @@ namespace ALPAKA_ACCELERATOR_NAMESPACE {
                                                   pointsView.clusterIndex().data());
     clusteringPoints.set_tags(std::span<const uint32_t>(pointsView.tag().data(), nPoints));
     clusteringPoints.set_density_uncertainty(std::span<const float>(pointsView.rhocScale().data(), nPoints));
-    // the per point sigma of the transverse coordinates sets the search window
+    // the per point sigma sets the search window
     clusteringPoints.set_sigma(0, std::span<const float>(pointsView.searchSigma().data(), nPoints));
     clusteringPoints.set_sigma(1, std::span<const float>(pointsView.searchSigma().data(), nPoints));
+    clusteringPoints.set_sigma(2, std::span<const float>(pointsView.layerSearchSigma().data(), nPoints));
 
     clue::ReproducibleClusterer<3> algo(
         parameters.deltac, parameters.rhoc, parameters.outlierDistance, parameters.seedingDistance);
-    algo.make_clusters(queue, clusteringPoints, CylinderMetric{pointsView.sigmaT().data(), pointsView.reach().data()});
+    algo.make_clusters(
+        queue, clusteringPoints, CylinderMetric{pointsView.sigmaT().data(), pointsView.reach().data(), sigmaLayer});
 
     // There are at most as many clusters as points: the sizes of the unused slots stay 0, below any minLayerClusters
     auto clusterSizes = make_device_buffer<uint32_t[]>(queue, nPoints);
