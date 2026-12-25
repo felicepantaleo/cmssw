@@ -294,8 +294,6 @@ private:
   // Runs the inference once per distinct trackster of the event and copies the result to the others: the PID, and the
   // regressed energy when withRegression is set or when the PID and the regression cannot run apart. An EM trackster
   // below emRawEnergyBelow with a known PID gets no regression. Tracksters with a barrel layer cluster are not changed.
-  // With regressionRows, the regression does not run: regressionRows gets, per trackster, the row of its distinct
-  // trackster in the regression input, or -1.
   // assignPCAtoTracksters for the distinct tracksters without principal components in the cache; the others take them
   // from the cache.
   void assignCachedPCA(std::vector<Trackster> &tracksters,
@@ -305,15 +303,13 @@ private:
   void runInference(const std::vector<reco::CaloCluster> &layerClusters,
                     std::vector<Trackster> &tracksters,
                     InferenceCache &cache,
-                    bool withRegression,
-                    std::vector<int> *regressionRows = nullptr) const;
+                    bool withRegression) const;
   // runInference with the PID from pidInferenceAlgo_ and the regression from inferenceAlgo_. The PID runs first, so an
   // EM trackster below emRawEnergyBelow gets no regression.
   void runSeparateInference(const std::vector<reco::CaloCluster> &layerClusters,
                             std::vector<Trackster> &tracksters,
                             InferenceCache &cache,
-                            bool withRegression,
-                            std::vector<int> *regressionRows) const;
+                            bool withRegression) const;
   // Hypotheses of the interpretations, with PCA and PID on their footprints, plus one track-only hypothesis per
   // selected track.
   Opinions makeOpinions(const Inputs &muonInput,
@@ -527,9 +523,6 @@ private:
   const float neutralModelThreshold_;
   const bool tracksterSpeciesForTracks_;
   const float emRawEnergyBelow_;
-  // The final tracksters get no regressed energy from the model: TracksterPFNRegressionProducer gives it, from the
-  // rows of regressionRows.
-  const bool deferRegression_;
 };
 
 std::unique_ptr<TICLONNXGlobalCache> TICLInterpretationProducer::initializeGlobalCache(const edm::ParameterSet &ps) {
@@ -603,8 +596,7 @@ TICLInterpretationProducer::TICLInterpretationProducer(const edm::ParameterSet &
                     kNSpecies),
       neutralModelThreshold_(ps.getParameter<float>("neutralModelThreshold")),
       tracksterSpeciesForTracks_(ps.getParameter<bool>("tracksterSpeciesForTracks")),
-      emRawEnergyBelow_(ps.getParameter<float>("emRawEnergyBelow")),
-      deferRegression_(ps.getParameter<bool>("deferRegression")) {
+      emRawEnergyBelow_(ps.getParameter<float>("emRawEnergyBelow")) {
   for (auto const &tag : ps.getParameter<std::vector<edm::InputTag>>("tracksters_collections"))
     tracksters_tokens_.emplace_back(consumes<std::vector<Trackster>>(tag));
   for (auto const &tag : ps.getParameter<std::vector<edm::InputTag>>("egamma_tracksters_collections"))
@@ -692,11 +684,6 @@ TICLInterpretationProducer::TICLInterpretationProducer(const edm::ParameterSet &
   produces<std::vector<Trackster>>();
   produces<std::vector<int>>("trackToTrackster");
   produces<std::vector<int>>("trackToClaimTrackster");
-  if (deferRegression_) {
-    if (!pidInferenceAlgo_)
-      throw cms::Exception("Configuration") << "TICLInterpretationProducer: deferRegression needs pidInferenceAlgo.";
-    produces<std::vector<int>>("regressionRows");
-  }
   produces<std::vector<int>>("trackMode");
   produces<std::vector<int>>("neutralIdx");
   produces<std::vector<int>>("neutralPdg");
@@ -801,10 +788,9 @@ void TICLInterpretationProducer::assignCachedPCA(std::vector<Trackster> &trackst
 void TICLInterpretationProducer::runInference(const std::vector<reco::CaloCluster> &layerClusters,
                                               std::vector<Trackster> &tracksters,
                                               InferenceCache &cache,
-                                              bool withRegression,
-                                              std::vector<int> *regressionRows) const {
+                                              bool withRegression) const {
   if (pidInferenceAlgo_) {
-    runSeparateInference(layerClusters, tracksters, cache, withRegression, regressionRows);
+    runSeparateInference(layerClusters, tracksters, cache, withRegression);
     return;
   }
   const bool split = inferencePIDOnly_ && inferenceRegressionOnly_;
@@ -867,8 +853,7 @@ void TICLInterpretationProducer::runInference(const std::vector<reco::CaloCluste
 void TICLInterpretationProducer::runSeparateInference(const std::vector<reco::CaloCluster> &layerClusters,
                                                       std::vector<Trackster> &tracksters,
                                                       InferenceCache &cache,
-                                                      bool withRegression,
-                                                      std::vector<int> *regressionRows) const {
+                                                      bool withRegression) const {
   std::vector<int> entryOf(tracksters.size(), -1);
   // One representative per distinct trackster: its index in tracksters.
   std::vector<unsigned int> representatives;
@@ -908,22 +893,14 @@ void TICLInterpretationProducer::runSeparateInference(const std::vector<reco::Ca
                         0.5f);
       if (entry.hasRegression || (em && tracksters[i].raw_energy() < emRawEnergyBelow_))
         continue;
+      // without an energy model, the regressed energy stays 0
       regression.push_back(tracksters[i]);
+      regression.back().setRegressedEnergy(0.f);
       regressionEntry.push_back(entryOf[i]);
     }
-    if (regressionRows) {
-      std::vector<int> rowOfEntry(queued.size(), -1);
-      for (unsigned int k = 0; k < regressionEntry.size(); ++k)
-        rowOfEntry[regressionEntry[k]] = static_cast<int>(k);
-      regressionRows->assign(tracksters.size(), -1);
-      for (unsigned int i = 0; i < tracksters.size(); ++i)
-        if (entryOf[i] >= 0)
-          (*regressionRows)[i] = rowOfEntry[entryOf[i]];
-    } else {
-      inferenceAlgo_->runInference(layerClusters, regression, rhtools_);
-      for (unsigned int k = 0; k < regression.size(); ++k)
-        cache.storeRegression(regressionEntry[k], regression[k]);
-    }
+    inferenceAlgo_->runInference(layerClusters, regression, rhtools_);
+    for (unsigned int k = 0; k < regression.size(); ++k)
+      cache.storeRegression(regressionEntry[k], regression[k]);
   }
   for (unsigned int i = 0; i < tracksters.size(); ++i)
     if (entryOf[i] >= 0)
@@ -1626,17 +1603,11 @@ void TICLInterpretationProducer::produce(edm::Event &evt, const edm::EventSetup 
       finalTracksters(opinions, accepted, solverWeights, leftovers, claimingTrack, layerClusters, tracks.size());
   auto &result = *finalTs.tracksters;
   assignCachedPCA(result, layerClusters, layerClustersTimes, inferenceCache);
-  std::vector<int> regressionRows;
-  runInference(layerClusters, result, inferenceCache, true, deferRegression_ ? &regressionRows : nullptr);
+  runInference(layerClusters, result, inferenceCache, true);
   // An EM trackster below emRawEnergyBelow keeps its raw energy: the regression is not trained for it.
-  for (unsigned int i = 0; i < result.size(); ++i) {
-    auto &ts = result[i];
-    if (!ts.isHadronic() && ts.raw_energy() < emRawEnergyBelow_) {
+  for (auto &ts : result)
+    if (!ts.isHadronic() && ts.raw_energy() < emRawEnergyBelow_)
       ts.setRegressedEnergy(ts.raw_energy());
-      if (deferRegression_)
-        regressionRows[i] = -1;
-    }
-  }
 
   auto maps = assignmentMaps(hypotheses, accepted, finalTs, tracks.size());
   auto neutralProbabilities = std::make_unique<std::vector<float>>();
@@ -1653,8 +1624,6 @@ void TICLInterpretationProducer::produce(edm::Event &evt, const edm::EventSetup 
   evt.put(std::move(finalTs.tracksters));
   evt.put(std::move(maps.trackToTrackster), "trackToTrackster");
   evt.put(std::make_unique<std::vector<int>>(std::move(finalTs.claimIndex)), "trackToClaimTrackster");
-  if (deferRegression_)
-    evt.put(std::make_unique<std::vector<int>>(std::move(regressionRows)), "regressionRows");
   evt.put(std::move(maps.trackMode), "trackMode");
   evt.put(std::move(maps.neutralIdx), "neutralIdx");
   evt.put(std::move(maps.neutralPdg), "neutralPdg");
@@ -2089,11 +2058,6 @@ void TICLInterpretationProducer::fillDescriptions(edm::ConfigurationDescriptions
           "if false.");
   desc.add<float>("emRawEnergyBelow", 50.f)
       ->setComment("EM final tracksters below this raw energy [GeV] keep the raw energy.");
-  desc.add<bool>("deferRegression", false)
-      ->setComment(
-          "The model does not give the regressed energy of the final tracksters: the instance regressionRows gives, "
-          "per "
-          "final trackster, its row in the regression input of TracksterPFNRegressionProducer, or -1.");
   descriptions.add("ticlInterpretationProducer", desc);
 }
 

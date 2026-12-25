@@ -89,8 +89,8 @@ def check(menu, names, v6):
                 "hltTiclEGammaSuperClustersUnseeded"):
             failures.append("hltEgammaCandidatesUnseeded does not read hltTiclEGammaSuperClustersUnseeded")
         interpretations = getattr(process, "hltTiclTracksterInterpretations", None)
-        if interpretations is not None and interpretations.deferRegression.value():
-            regression = "hltTiclTracksterInterpretationsRegression"
+        regression = "hltTiclTracksterInterpretationsRegression"
+        if hasattr(process, regression):
             failures += [
                 "%s reads the final tracksters before the regression" % reader
                 for reader in final_tracksters_readers(process, interpretations.label_()) if reader != regression

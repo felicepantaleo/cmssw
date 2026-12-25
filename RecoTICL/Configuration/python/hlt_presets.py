@@ -151,24 +151,27 @@ _V5_ONLY_MODULES = ("hltFilteredLayerClustersCLUE3DHigh", "hltTiclSeedingGlobal"
 _V5_ONLY_SEQUENCES = ("HLTTiclTrackstersCLUE3DHighStepSequence", "HLTTiclTrackstersRecoverySequence")
 
 
-def _replace_input_label(pset, old, new):
+def _replace_input_label(pset, old, new, instances=True, skip=()):
+    """Replaces module ``old`` by ``new`` in the InputTags of ``pset``. Without ``instances``, a tag of ``old`` with a
+    product instance is kept. The parameters ``skip`` are kept."""
     for name in pset.parameterNames_():
+        if name in skip:
+            continue
         value = getattr(pset, name)
         if isinstance(value, cms.InputTag):
-            if value.getModuleLabel() == old:
+            if value.getModuleLabel() == old and (instances or not value.getProductInstanceLabel()):
                 value.setModuleLabel(new)
         elif isinstance(value, cms.VInputTag):
-            for i, tag in enumerate(value):
-                if isinstance(tag, cms.InputTag):
-                    if tag.getModuleLabel() == old:
-                        tag.setModuleLabel(new)
-                elif tag.split(":")[0] == old:
-                    value[i] = ":".join([new] + tag.split(":")[1:])
+            for i, item in enumerate(value):
+                tag = item if isinstance(item, cms.InputTag) else cms.InputTag(item)
+                if tag.getModuleLabel() == old and (instances or not tag.getProductInstanceLabel()):
+                    tag.setModuleLabel(new)
+                    value[i] = tag if isinstance(item, cms.InputTag) else tag.value()
         elif isinstance(value, cms.PSet):
-            _replace_input_label(value, old, new)
+            _replace_input_label(value, old, new, instances, skip)
         elif isinstance(value, cms.VPSet):
             for item in value:
-                _replace_input_label(item, old, new)
+                _replace_input_label(item, old, new, instances, skip)
 
 
 def _containers(process):
@@ -244,7 +247,7 @@ def use_v6(process):
                 _replace_input_label(module, target.candidate_label, target.interpretations_label)
     _use_v6_claim_from_device(process, target)
     _use_v6_egamma(process, target)
-    _use_v6_deferred_regression(process, target)
+    _use_v6_device_regression(process, target)
     return process
 
 
@@ -252,10 +255,10 @@ def use_v6(process):
 _FINAL_TRACKSTER_READERS = ("TICLCandidateArbitrationProducer", "TICLEGammaTrackstersProducer")
 
 
-def _use_v6_deferred_regression(process, target):
+def _use_v6_device_regression(process, target):
     """The energy regression of the final tracksters runs in TracksterPFNRegressionProducer, on the device of the menu:
-    the interpretation stage gives the regression rows, and every reader of the final tracksters reads the tracksters
-    of the regression module."""
+    the interpretation stage has no energy model, and every reader of the final tracksters reads the tracksters of the
+    regression module."""
     label = target.interpretations_label
     interpretations = getattr(process, label)
     if interpretations.inferenceAlgo.value() != "TracksterInferenceByPFN" or not interpretations.pidInferenceAlgo.value():
@@ -263,63 +266,32 @@ def _use_v6_deferred_regression(process, target):
     from RecoTICL.Inference.tracksterPFNRegressionProducer_cfi import tracksterPFNRegressionProducer
     pfn = interpretations.pluginInferenceAlgoTracksterInferenceByPFN
     regression_label = label + "Regression"
-    interpretations.deferRegression = True
-    setattr(process, regression_label, tracksterPFNRegressionProducer.clone(
+    regression = tracksterPFNRegressionProducer.clone(
         tracksters=label,
-        regressionRows=label + ":regressionRows",
         layerClusters=interpretations.layer_clusters,
-        onnxModel=cms.FileInPath(pfn.onnxEnergyModelPath.value()),
-        energyThreshold=float(pfn.eid_min_cluster_energy.value()),
-        nLayers=pfn.eid_n_layers.value(),
-        nClusters=pfn.eid_n_clusters.value()))
-    regression = getattr(process, regression_label)
+        energyThreshold=float(pfn.eid_min_cluster_energy.value()))
+    if pfn.onnxEnergyModelPath.value() != regression.onnxModel.value():
+        raise RuntimeError("%s has the energy model %s: give TracksterPFNRegressionProducer this model in both formats"
+                           % (label, pfn.onnxEnergyModelPath.value()))
+    pfn.doPID = 0
+    pfn.doRegression = 0
+    pfn.onnxPIDModelPath = ""
+    pfn.onnxEnergyModelPath = ""
+    setattr(process, regression_label, regression)
     for container in _containers(process):
         try:
             index = container.index(interpretations)
         except ValueError:
             continue
         container.insert(index + 1, regression)
+    # A parameter "interpretations" names the maps of the interpretation stage.
     for modules in (process.producers_(), process.filters_(), process.analyzers_()):
-        for module_label, module in modules.items():
-            if module_label in (label, regression_label):
+        for module in modules.values():
+            if module is regression:
                 continue
-            if module.type_() in _FINAL_TRACKSTER_READERS:
-                if module.interpretations.getModuleLabel() == label:
-                    module.tracksters = cms.InputTag(regression_label)
-            else:
-                _replace_final_tracksters(module, label, regression_label)
-    for output in process.outputModules_().values():
-        commands = output.outputCommands
-        if "keep *_%s_*_*" % label in commands:
-            commands.append("keep *_%s_*_*" % regression_label)
-    for content in (getattr(process, name) for name in process.psets_() if name.endswith("EventContent")):
-        commands = getattr(content, "outputCommands", None)
-        if commands is not None and "keep *_%s_*_*" % label in commands:
-            commands.append("keep *_%s_*_*" % regression_label)
-
-
-def _replace_final_tracksters(pset, old, new):
-    """Replaces the InputTags of the product without instance of module old, the final tracksters. An
-    "interpretations" parameter names the maps of the interpretation stage and is kept."""
-    for name in pset.parameterNames_():
-        if name == "interpretations":
-            continue
-        value = getattr(pset, name)
-        if isinstance(value, cms.InputTag):
-            if value.getModuleLabel() == old and not value.getProductInstanceLabel():
-                value.setModuleLabel(new)
-        elif isinstance(value, cms.VInputTag):
-            for i, tag in enumerate(value):
-                if isinstance(tag, cms.InputTag):
-                    if tag.getModuleLabel() == old and not tag.getProductInstanceLabel():
-                        tag.setModuleLabel(new)
-                elif tag == old:
-                    value[i] = new
-        elif isinstance(value, cms.PSet):
-            _replace_final_tracksters(value, old, new)
-        elif isinstance(value, cms.VPSet):
-            for item in value:
-                _replace_final_tracksters(item, old, new)
+            if module.type_() in _FINAL_TRACKSTER_READERS and module.interpretations.getModuleLabel() == label:
+                module.tracksters = cms.InputTag(regression_label)
+            _replace_input_label(module, label, regression_label, instances=False, skip=("interpretations",))
 
 
 def _use_v6_claim_from_device(process, target):
